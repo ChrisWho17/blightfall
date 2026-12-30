@@ -14,13 +14,14 @@ var height: float = 70.0
 # States: IDLE, APPROACH, PROMPTED, BACKED_OFF, HOSTILE_COMBAT, DEFEATED
 var state: String = "IDLE"
 var anim_time: float = 0.0
+var anim_state: String = "idle"
 var shoot_cd: float = 0.0
 var flash_timer: float = 0.0
 var scene_cooldown: float = 0.0
+var jiggle: JiggleBody = JiggleBody.new()
 
 func _init(p_profile: BodyProfile, p_pos: Vector2) -> void:
 	profile = p_profile
-	# Hard adult & living enforcement
 	profile.is_living = true
 	if profile.age < 21:
 		profile.age = 21
@@ -42,13 +43,15 @@ func step(dt: float, player: PlayerController, solids: Array) -> Dictionary:
 	shoot_cd = maxf(0.0, shoot_cd - dt)
 	flash_timer = maxf(0.0, flash_timer - dt)
 	scene_cooldown = maxf(0.0, scene_cooldown - dt)
+	jiggle.step(dt, profile)
 
 	var dx := player.pos.x - pos.x
 	var dy := absf(player.pos.y - pos.y)
+	anim_state = "idle"
 
 	if state == "IDLE":
 		facing = 1.0 if dx >= 0.0 else -1.0
-		if absf(dx) <= 290.0 and dy <= 90.0 and scene_cooldown <= 0.0:
+		if absf(dx) <= 290.0 and dy <= 90.0 and scene_cooldown <= 0.0 and not player.knockdown_pending:
 			state = "APPROACH"
 	elif state == "APPROACH":
 		facing = 1.0 if dx >= 0.0 else -1.0
@@ -59,17 +62,20 @@ func step(dt: float, player: PlayerController, solids: Array) -> Dictionary:
 			state = "IDLE"
 		else:
 			pos.x += facing * 135.0 * dt
+			anim_state = "run"
+			if int(anim_time * 10.0) % 4 == 0:
+				jiggle.impulse(14.0, -facing * 6.0, profile)
 	elif state == "BACKED_OFF":
-		# Walks casually a bit away after being declined
 		if absf(dx) < 160.0:
 			facing = -1.0 if dx >= 0.0 else 1.0
 			pos.x += facing * 75.0 * dt
+			anim_state = "run"
 	elif state == "HOSTILE_COMBAT":
-		# Declined hostile-living raider turns into a normal combat enemy (NEVER a sex scene on defeat)
 		facing = 1.0 if dx >= 0.0 else -1.0
 		if absf(dx) > 210.0 and absf(dx) < 520.0:
 			pos.x += facing * 130.0 * dt
-		if absf(dx) < 420.0 and dy < 110.0 and shoot_cd <= 0.0 and player.defeated_knockdown_timer <= 0.0:
+			anim_state = "run"
+		if absf(dx) < 420.0 and dy < 110.0 and shoot_cd <= 0.0 and not player.knockdown_pending:
 			shoot_cd = 1.15
 			var muzzle := Vector2(pos.x + facing * 24.0, pos.y - 46.0)
 			out["shots"].append({
@@ -80,13 +86,13 @@ func step(dt: float, player: PlayerController, solids: Array) -> Dictionary:
 				"life": 1.1,
 			})
 
-	# Simple ground snap
 	vel.y = minf(760.0, vel.y + 1400.0 * dt)
 	pos.y += vel.y * dt
 	var r := get_rect()
 	for s in solids:
-		if r.intersects(s) and vel.y >= 0.0:
-			pos.y = s.position.y
+		var sr: Rect2 = s
+		if r.intersects(sr) and vel.y >= 0.0:
+			pos.y = sr.position.y
 			vel.y = 0.0
 			r = get_rect()
 	return out
@@ -108,6 +114,7 @@ func take_damage(amount: float) -> bool:
 		return false
 	hp -= amount
 	flash_timer = 0.14
+	jiggle.impulse(28.0, 20.0, profile)
 	if hp <= 0.0:
 		state = "DEFEATED"
 		return true

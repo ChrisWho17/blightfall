@@ -11,6 +11,8 @@ var character_creator: CharacterCreator
 var settings_overlay: SettingsOverlay
 var seducer_prompt: SeducerPromptOverlay
 var scene_overlay: ConsensualSceneOverlay
+var knockdown_overlay: KnockdownOverlay
+var endgame_overlay: EndgameOverlay
 var safehouse_menu: SafehouseMenu
 var journal_overlay: JournalOverlay
 
@@ -33,19 +35,18 @@ func _ready() -> void:
 		show_age_gate()
 
 func _build_tree() -> void:
-	# Gameplay world node
 	world_level = WorldLevel.new()
 	world_level.visible = false
 	world_level.seducer_proposition.connect(_on_seducer_proposition)
 	world_level.auto_accept_scene.connect(_on_auto_accept_scene)
 	world_level.safehouse_reached.connect(_on_safehouse_reached)
-	world_level.player_defeated_notice.connect(_show_banner)
+	world_level.knockdown_triggered.connect(_on_knockdown_triggered)
+	world_level.evac_reached.connect(_on_evac_reached)
+	world_level.zone_changed.connect(_on_zone_changed)
 	world_level.banner_notice.connect(_show_banner)
 	add_child(world_level)
 
-	# Gameplay HUD + Touch Controls
 	hud_layer = Control.new()
-	hud_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	hud_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud_layer.visible = false
 	add_child(hud_layer)
@@ -65,7 +66,6 @@ func _build_tree() -> void:
 	hud_layer.add_child(touch_controls)
 	UIKit.fill_parent(touch_controls)
 
-	# Screens & Overlays
 	_build_title_screen()
 	_build_age_gate()
 	_build_pause_menu()
@@ -104,9 +104,20 @@ func _build_tree() -> void:
 	add_child(scene_overlay)
 	UIKit.fill_parent(scene_overlay)
 
+	knockdown_overlay = KnockdownOverlay.new()
+	knockdown_overlay.restart_chosen.connect(_on_knockdown_restart)
+	knockdown_overlay.consequences_chosen.connect(_on_knockdown_consequences)
+	add_child(knockdown_overlay)
+	UIKit.fill_parent(knockdown_overlay)
+
+	endgame_overlay = EndgameOverlay.new()
+	endgame_overlay.continue_exploring.connect(_resume_world)
+	endgame_overlay.return_to_title.connect(show_title)
+	add_child(endgame_overlay)
+	UIKit.fill_parent(endgame_overlay)
+
 	safehouse_menu = SafehouseMenu.new()
 	safehouse_menu.closed.connect(_resume_world)
-	safehouse_menu.next_sector_requested.connect(_deploy_next_sector)
 	add_child(safehouse_menu)
 	UIKit.fill_parent(safehouse_menu)
 
@@ -132,7 +143,6 @@ func _build_hud() -> void:
 	h.add_theme_constant_override("separation", 16)
 	top_bar.add_child(h)
 
-	# Health & Stamina ONLY (NO hunger or thirst)
 	var bars := VBoxContainer.new()
 	bars.custom_minimum_size = Vector2(230, 0)
 	bars.add_theme_constant_override("separation", 6)
@@ -143,18 +153,16 @@ func _build_hud() -> void:
 	_stamina_bar = _make_stat_bar(Color(0.88, 0.62, 0.20), "STAMINA")
 	bars.add_child(_stamina_bar)
 
-	# Center info
 	var mid := VBoxContainer.new()
 	mid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.add_child(mid)
 
-	_hud_top_lbl = UIKit.make_label("Sector 1: Ashen Boulevard · Day 1 · 10:30", 15, UIKit.TEXT_MAIN)
+	_hud_top_lbl = UIKit.make_label("Ashen Boulevard · Day 1 · 10:30", 15, UIKit.TEXT_MAIN)
 	mid.add_child(_hud_top_lbl)
 
 	_weapon_lbl = UIKit.make_label("PISTOL 12/48 · Scrap 20 · Medkits 2", 15, UIKit.ACCENT)
 	mid.add_child(_weapon_lbl)
 
-	# Top-right buttons
 	var journal_btn := UIKit.make_button("Journal", Color(0.24, 0.30, 0.36), Vector2(100, 42), 14)
 	journal_btn.pressed.connect(func():
 		world_level.simulation_paused = true
@@ -166,7 +174,7 @@ func _build_hud() -> void:
 	pause_btn.pressed.connect(open_pause)
 	h.add_child(pause_btn)
 
-	# Banner toast below top bar
+	# Small HUD toast for area names & notices (no full-screen splash between areas)
 	_banner_lbl = UIKit.make_label("", 17, Color(1.0, 0.90, 0.62))
 	_banner_lbl.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	_banner_lbl.offset_top = 96
@@ -191,9 +199,9 @@ func _make_stat_bar(fill_col: Color, _label: String) -> ProgressBar:
 
 func _build_age_gate() -> void:
 	age_gate = Control.new()
-	age_gate.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	age_gate.visible = false
 	add_child(age_gate)
+	UIKit.fill_parent(age_gate)
 
 	var bg := ColorRect.new()
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -240,9 +248,9 @@ func _build_age_gate() -> void:
 
 func _build_title_screen() -> void:
 	title_screen = Control.new()
-	title_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	title_screen.visible = false
 	add_child(title_screen)
+	UIKit.fill_parent(title_screen)
 
 	var bg := ColorRect.new()
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -263,12 +271,12 @@ func _build_title_screen() -> void:
 	panel.add_child(v)
 
 	v.add_child(UIKit.make_label("BLIGHTFALL", 36, UIKit.ACCENT))
-	v.add_child(UIKit.make_label("v0.1.0 · Post-Virus Survival Platformer Shooter", 15, UIKit.TEXT_MUTED))
+	v.add_child(UIKit.make_label("v0.2.0 · Seamless Open-Map Survival Platformer Shooter", 15, UIKit.TEXT_MUTED))
 
 	_continue_btn = UIKit.make_button("Continue Saved Run", UIKit.SAFE, Vector2(0, 48), 17)
 	_continue_btn.pressed.connect(func():
 		if GameState.load_game():
-			_enter_gameplay(GameState.level_index)
+			_enter_gameplay(true)
 	)
 	v.add_child(_continue_btn)
 
@@ -282,7 +290,7 @@ func _build_title_screen() -> void:
 	var quick_btn := UIKit.make_button("Quick Deploy (Default Survivor)", Color(0.28, 0.32, 0.40), Vector2(0, 46), 16)
 	quick_btn.pressed.connect(func():
 		GameState.reset_new_run()
-		_enter_gameplay(0)
+		_enter_gameplay(false)
 	)
 	v.add_child(quick_btn)
 
@@ -292,9 +300,9 @@ func _build_title_screen() -> void:
 
 func _build_pause_menu() -> void:
 	pause_menu = Control.new()
-	pause_menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	pause_menu.visible = false
 	add_child(pause_menu)
+	UIKit.fill_parent(pause_menu)
 
 	var dim := ColorRect.new()
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -323,7 +331,7 @@ func _build_pause_menu() -> void:
 	var save_btn := UIKit.make_button("Save Run", Color(0.26, 0.34, 0.28), Vector2(0, 42), 15)
 	save_btn.pressed.connect(func():
 		if GameState.save_game():
-			_show_banner("Saved to slot 1.")
+			_show_banner("Saved continuous-map position & run state.")
 			_resume_world()
 	)
 	v.add_child(save_btn)
@@ -331,7 +339,7 @@ func _build_pause_menu() -> void:
 	var load_btn := UIKit.make_button("Load Run", Color(0.26, 0.30, 0.36), Vector2(0, 42), 15)
 	load_btn.pressed.connect(func():
 		if GameState.load_game():
-			_enter_gameplay(GameState.level_index)
+			_enter_gameplay(true)
 	)
 	v.add_child(load_btn)
 
@@ -355,7 +363,7 @@ func _process(delta: float) -> void:
 			scene_overlay.stop_immediately()
 		elif pause_menu.visible:
 			_resume_world()
-		elif not seducer_prompt.visible and not safehouse_menu.visible and not journal_overlay.visible:
+		elif not seducer_prompt.visible and not safehouse_menu.visible and not journal_overlay.visible and not knockdown_overlay.visible and not endgame_overlay.visible:
 			open_pause()
 
 func show_age_gate() -> void:
@@ -374,22 +382,26 @@ func show_title() -> void:
 	age_gate.visible = false
 	pause_menu.visible = false
 	character_creator.visible = false
+	knockdown_overlay.visible = false
+	endgame_overlay.visible = false
 	_continue_btn.disabled = not GameState.has_save()
 	title_screen.visible = true
 
 func _on_creator_confirmed(profile: BodyProfile) -> void:
 	GameState.reset_new_run(profile)
-	_enter_gameplay(0)
+	_enter_gameplay(false)
 
-func _enter_gameplay(lvl_idx: int) -> void:
+func _enter_gameplay(use_saved_pos: bool = false) -> void:
 	_in_gameplay = true
 	age_gate.visible = false
 	title_screen.visible = false
 	pause_menu.visible = false
 	character_creator.visible = false
+	knockdown_overlay.visible = false
+	endgame_overlay.visible = false
 	world_level.visible = true
 	world_level.simulation_paused = false
-	world_level.load_level(lvl_idx)
+	world_level.load_level(0, use_saved_pos)
 	hud_layer.visible = true
 	_refresh_hud()
 
@@ -403,6 +415,27 @@ func _resume_world() -> void:
 	journal_overlay.visible = false
 	world_level.simulation_paused = false
 	_refresh_hud()
+
+func _on_zone_changed(zone_name: String, subtitle: String) -> void:
+	_show_banner("Entering %s — %s" % [zone_name, subtitle])
+	_refresh_hud()
+
+func _on_knockdown_triggered() -> void:
+	knockdown_overlay.open()
+
+func _on_knockdown_restart() -> void:
+	world_level.respawn_at_checkpoint()
+	_show_banner("Respawned at last safehouse checkpoint.")
+	_refresh_hud()
+
+func _on_knockdown_consequences() -> void:
+	var cons := GameState.apply_knockdown_consequence()
+	world_level.wake_up_after_consequence(cons)
+	_show_banner(str(cons["message"]))
+	_refresh_hud()
+
+func _on_evac_reached() -> void:
+	endgame_overlay.open_endgame()
 
 func _on_seducer_proposition(npc: LivingNpc) -> void:
 	world_level.simulation_paused = true
@@ -433,24 +466,20 @@ func _on_safehouse_reached() -> void:
 	world_level.simulation_paused = true
 	safehouse_menu.open()
 
-func _deploy_next_sector() -> void:
-	var next_idx := (GameState.level_index + 1) % LevelData.get_level_count()
-	_enter_gameplay(next_idx)
-	_show_banner("Deployed to %s" % str(world_level.level_data.get("name", "Next Sector")))
-
 func _show_banner(msg: String) -> void:
 	_banner_lbl.text = msg
-	_banner_timer = 4.0
+	_banner_timer = 4.5
 
 func _refresh_hud() -> void:
 	if not is_instance_valid(_hp_bar):
 		return
 	_hp_bar.max_value = GameState.max_hp
 	_hp_bar.value = GameState.hp
-	_stamina_bar.max_value = GameState.max_stamina
+	_stamina_bar.max_value = GameState.get_effective_max_stamina()
 	_stamina_bar.value = GameState.stamina
-	var lvl_name := str(world_level.level_data.get("name", "Ashen Boulevard")) if world_level != null else "Ashen Boulevard"
-	_hud_top_lbl.text = "%s · %s" % [lvl_name, GameState.format_clock()]
+	var z := LevelData.get_zone_at(GameState.player_pos.x)
+	var inj_tag := " · [INJURED %.1fh]" % GameState.injured_hours if GameState.injured_hours > 0.0 else ""
+	_hud_top_lbl.text = "%s · %s%s" % [str(z["name"]), GameState.format_clock(), inj_tag]
 	var wid := GameState.active_weapon
 	var st := WeaponData.get_stats(wid, int(GameState.weapon_upgrades.get(wid, 0)))
 	var mag := int(GameState.mag_ammo.get(wid, 0))

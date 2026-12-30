@@ -2,7 +2,6 @@ extends Control
 class_name SafehouseMenu
 
 signal closed
-signal next_sector_requested
 
 var _info_lbl: Label
 var _upgrade_box: VBoxContainer
@@ -32,7 +31,7 @@ func _build_ui() -> void:
 	v.add_theme_constant_override("separation", 10)
 	panel.add_child(v)
 
-	v.add_child(UIKit.make_label("SAFEHOUSE WORKBENCH", 22, UIKit.SAFE))
+	v.add_child(UIKit.make_label("SAFEHOUSE CHECKPOINT & WORKBENCH", 22, UIKit.SAFE))
 	_info_lbl = UIKit.make_label("", 15, UIKit.TEXT_MAIN)
 	v.add_child(_info_lbl)
 
@@ -69,9 +68,10 @@ func _build_ui() -> void:
 	var rest_btn := UIKit.make_button("Rest 6h (Heal & Recover)", Color(0.24, 0.36, 0.44), Vector2(210, 44), 14)
 	rest_btn.pressed.connect(func():
 		GameState.hp = GameState.max_hp
+		GameState.injured_hours = 0.0
 		GameState.stamina = GameState.max_stamina
 		GameState.advance_time(6.0)
-		_notice_lbl.text = "Rested 6 hours. Full HP & Stamina restored."
+		_notice_lbl.text = "Rested 6 hours. Full HP, Stamina & injuries recovered."
 		_refresh()
 	)
 	craft_row.add_child(rest_btn)
@@ -87,21 +87,14 @@ func _build_ui() -> void:
 	bottom.add_theme_constant_override("separation", 12)
 	v.add_child(bottom)
 
-	var save_btn := UIKit.make_button("Save Game", Color(0.26, 0.34, 0.28), Vector2(140, 46), 15)
+	var save_btn := UIKit.make_button("Save Checkpoint", Color(0.26, 0.34, 0.28), Vector2(170, 46), 15)
 	save_btn.pressed.connect(func():
 		if GameState.save_game():
-			_notice_lbl.text = "Game saved!"
+			_notice_lbl.text = "Saved checkpoint & continuous map position!"
 	)
 	bottom.add_child(save_btn)
 
-	var next_btn := UIKit.make_button("Deploy Next Sector →", UIKit.ACCENT, Vector2(210, 46), 16)
-	next_btn.pressed.connect(func():
-		visible = false
-		next_sector_requested.emit()
-	)
-	bottom.add_child(next_btn)
-
-	var back_btn := UIKit.make_button("Return to Street", Color(0.24, 0.24, 0.28), Vector2(165, 46), 15)
+	var back_btn := UIKit.make_button("Continue East →", UIKit.SAFE, Vector2(200, 46), 16)
 	back_btn.pressed.connect(func():
 		visible = false
 		closed.emit()
@@ -109,7 +102,7 @@ func _build_ui() -> void:
 	bottom.add_child(back_btn)
 
 func open() -> void:
-	_notice_lbl.text = ""
+	_notice_lbl.text = "Checkpoint updated. Keep heading east toward the Evac Point."
 	_refresh()
 	visible = true
 

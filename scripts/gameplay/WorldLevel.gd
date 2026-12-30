@@ -4,8 +4,12 @@ class_name WorldLevel
 signal seducer_proposition(npc: LivingNpc)
 signal auto_accept_scene(npc: LivingNpc)
 signal safehouse_reached
-signal player_defeated_notice(msg: String)
+signal evac_reached
+signal knockdown_triggered
+signal zone_changed(zone_name: String, subtitle: String)
 signal banner_notice(msg: String)
+
+const ACTIVE_SIM_RADIUS := 1450.0 # Mobile-friendly streaming radius around camera
 
 var level_data: Dictionary = {}
 var player: PlayerController = PlayerController.new()
@@ -13,15 +17,17 @@ var undead_list: Array[UndeadEnemy] = []
 var living_npcs: Array[LivingNpc] = []
 var crates: Array[Dictionary] = []
 var bullets: Array[Dictionary] = []
-var particles: Array[Dictionary] = [] # Ash dissolve & sparks
+var particles: Array[Dictionary] = []
 
 var camera_pos: Vector2 = Vector2.ZERO
 var camera_shake: float = 0.0
 var simulation_paused: bool = false
 var night_wave_timer: float = 12.0
-var day_time_rate: float = 0.16 # in-game hours per real second (~2.5 min per day)
+var day_time_rate: float = 0.16
+var active_undead_stepped: int = 0 # Telemetry for mobile chunking tests
+var _last_zone_idx: int = -1
+var _evac_triggered: bool = false
 
-# Merged input state from TouchControls + Keyboard
 var touch_input: Dictionary = {
 	"left": false, "right": false, "up": false, "down": false,
 	"jump": false, "shoot": false, "reload": false, "interact": false,
@@ -31,15 +37,17 @@ var _prev_reload: bool = false
 var _prev_interact: bool = false
 var _prev_mash: bool = false
 
-func load_level(idx: int) -> void:
-	level_data = LevelData.get_level(idx)
-	GameState.level_index = idx
-	player.reset_at(level_data["spawn"])
+func load_level(_idx: int = 0, use_saved_pos: bool = false) -> void:
+	level_data = LevelData.get_continuous_world()
+	GameState.level_index = 0
+	var spawn_pt: Vector2 = GameState.player_pos if use_saved_pos else level_data["spawn"]
+	player.reset_at(spawn_pt)
 	undead_list.clear()
 	living_npcs.clear()
 	crates.clear()
 	bullets.clear()
 	particles.clear()
+	_evac_triggered = false
 
 	for u in level_data["undead"]:
 		undead_list.append(UndeadEnemy.new(str(u["kind"]), u["pos"]))
@@ -57,7 +65,10 @@ func load_level(idx: int) -> void:
 		cd["opened"] = GameState.opened_crates.has(str(cd["id"]))
 		crates.append(cd)
 
-	camera_pos = player.pos - Vector2(640, 360)
+	var z := LevelData.get_zone_at(player.pos.x)
+	_last_zone_idx = int(z["index"])
+	GameState.current_zone_idx = _last_zone_idx
+	camera_pos = Vector2(clampf(player.pos.x - 640.0, 0.0, maxf(0.0, float(level_data["width"]) - 1280.0)), 0.0)
 	queue_redraw()
 
 func _physics_process(delta: float) -> void:
@@ -66,32 +77,35 @@ func _physics_process(delta: float) -> void:
 	step_world(delta)
 	queue_redraw()
 
+func _active_solids() -> Array:
+	var solids: Array = level_data["solids"].duplicate()
+	# Add locked Raider Holding Pen gate when captured
+	if GameState.captured_in_pen:
+		solids.append(level_data["raider_pen_gate"])
+	return solids
+
 func step_world(dt: float, override_input: Dictionary = {}) -> void:
-	# Day/night progression
 	GameState.advance_time(day_time_rate * dt)
 	var is_night := GameState.is_night()
 
-	# Night wave spawning
+	# Night wave spawning near player
 	if is_night:
 		night_wave_timer -= dt
-		if night_wave_timer <= 0.0 and undead_list.size() < 16:
+		if night_wave_timer <= 0.0 and active_undead_stepped < 10:
 			night_wave_timer = 11.0
 			var side := 1.0 if randf() < 0.65 else -1.0
-			var sx := clampf(player.pos.x + side * 580.0, 100.0, float(level_data["width"]) - 120.0)
+			var sx := clampf(player.pos.x + side * 560.0, 100.0, float(level_data["width"]) - 120.0)
 			var roll := randf()
 			var kind := "runner" if roll < 0.45 else ("brute" if roll < 0.65 else "shambler")
 			undead_list.append(UndeadEnemy.new(kind, Vector2(sx, float(level_data["ground_y"]) - 40.0)))
 			banner_notice.emit("Night horde closing in!")
 
-	# Gather input
 	var inp := override_input if not override_input.is_empty() else _read_input()
 
-	# Interact with loot crates or safehouse
 	if bool(inp.get("interact_pressed", false)):
 		_try_interact()
 
-	# Step player
-	var solids: Array = level_data["solids"]
+	var solids := _active_solids()
 	var one_ways: Array = level_data["one_ways"]
 	var ladders: Array = level_data["ladders"]
 	var pev := player.step(dt, inp, solids, one_ways, ladders, float(level_data["width"]))
@@ -101,23 +115,50 @@ func step_world(dt: float, override_input: Dictionary = {}) -> void:
 		bullets.append(shot)
 		camera_shake = maxf(camera_shake, 4.5)
 
-	# Check player defeat respawn
-	if player.defeated_knockdown_timer > 0.0 and GameState.hp <= 0.0:
-		# Respawn at level start with 75% HP after knockdown finishes
-		GameState.hp = GameState.max_hp * 0.75
-		GameState.stamina = GameState.max_stamina
-		player.reset_at(level_data["spawn"])
-		player_defeated_notice.emit("Knocked down! Lost 5 scrap and fell back to the sector entrance.")
+	# Knockdown prompt trigger (NON-SEXUAL)
+	if player.knockdown_pending:
+		simulation_paused = true
+		knockdown_triggered.emit()
+		return
 
-	# Step undead
+	# Seamless zone detection (no loading or splash screens!)
+	var z := LevelData.get_zone_at(player.pos.x)
+	var z_idx := int(z["index"])
+	if z_idx != _last_zone_idx:
+		_last_zone_idx = z_idx
+		GameState.current_zone_idx = z_idx
+		zone_changed.emit(str(z["name"]), str(z["subtitle"]))
+
+	# Automatic safehouse checkpoint unlock when walking past a safehouse
+	for sh in level_data["safehouses"]:
+		var sh_x := float(sh["x"])
+		if absf(player.pos.x - sh_x) < 90.0 and absf(GameState.last_checkpoint_pos.x - sh_x) > 100.0:
+			GameState.last_checkpoint_pos = Vector2(sh_x, float(level_data["ground_y"]))
+			banner_notice.emit("Checkpoint reached: %s [USE to enter workbench]" % str(sh["name"]))
+
+	# Evac Point check (far end of continuous map -> Endgame Cinematic)
+	if not _evac_triggered and absf(player.pos.x - float(level_data["evac_x"])) < 70.0:
+		_evac_triggered = true
+		simulation_paused = true
+		evac_reached.emit()
+		return
+
+	# Streamed/chunked undead processing: only process enemies near the camera
+	var cam_center_x := camera_pos.x + 640.0
+	active_undead_stepped = 0
 	for u in undead_list:
 		if u.state == "DEAD":
 			continue
+		if absf(u.pos.x - cam_center_x) > ACTIVE_SIM_RADIUS:
+			continue
+		active_undead_stepped += 1
 		u.step(dt, player, solids, one_ways, is_night)
 
-	# Step living NPCs
+	# Streamed living NPC processing
 	for npc in living_npcs:
 		if npc.state == "DEFEATED":
+			continue
+		if absf(npc.pos.x - cam_center_x) > ACTIVE_SIM_RADIUS:
 			continue
 		var nev := npc.step(dt, player, solids)
 		for shot in nev["shots"]:
@@ -128,10 +169,8 @@ func step_world(dt: float, override_input: Dictionary = {}) -> void:
 			else:
 				seducer_proposition.emit(npc)
 
-	# Step bullets
 	_step_bullets(dt, solids)
 
-	# Step ash/spark particles
 	for i in range(particles.size() - 1, -1, -1):
 		var p: Dictionary = particles[i]
 		p["pos"] += p["vel"] * dt
@@ -140,11 +179,7 @@ func step_world(dt: float, override_input: Dictionary = {}) -> void:
 		if p["life"] <= 0.0:
 			particles.remove_at(i)
 
-	# Safehouse proximity auto-prompt check
-	if absf(player.pos.x - float(level_data["safehouse_x"])) < 55.0 and bool(inp.get("interact_pressed", false)):
-		safehouse_reached.emit()
-
-	# Smooth camera follow
+	# Smooth camera follow across entire continuous world
 	var vp := get_viewport_rect().size
 	if vp.x <= 0.0:
 		vp = Vector2(1280, 720)
@@ -152,6 +187,26 @@ func step_world(dt: float, override_input: Dictionary = {}) -> void:
 	var target_y := clampf(player.pos.y - vp.y * 0.62, -120.0, maxf(0.0, float(level_data["ground_y"]) + 160.0 - vp.y))
 	camera_pos = camera_pos.lerp(Vector2(target_x, target_y), minf(1.0, dt * 8.0))
 	camera_shake = maxf(0.0, camera_shake - dt * 18.0)
+
+func respawn_at_checkpoint() -> void:
+	GameState.hp = GameState.max_hp
+	GameState.stamina = GameState.get_effective_max_stamina()
+	player.reset_at(GameState.last_checkpoint_pos)
+	simulation_paused = false
+	queue_redraw()
+
+func wake_up_after_consequence(consequence: Dictionary) -> void:
+	player.knockdown_pending = false
+	player.invuln_timer = 1.6
+	if str(consequence.get("kind", "")) == "captured_raiders":
+		player.reset_at(LevelData.RAIDER_PEN_SPAWN)
+	else:
+		# Push nearby undead back slightly so player isn't immediately re-downed
+		for u in undead_list:
+			if u.state != "DEAD" and absf(u.pos.x - player.pos.x) < 150.0:
+				u.pos.x += signf(u.pos.x - player.pos.x + 0.1) * 140.0
+	simulation_paused = false
+	queue_redraw()
 
 func _step_bullets(dt: float, solids: Array) -> void:
 	for i in range(bullets.size() - 1, -1, -1):
@@ -163,12 +218,12 @@ func _step_bullets(dt: float, solids: Array) -> void:
 			hit = true
 		if not hit:
 			for s in solids:
-				if s.has_point(b["pos"]):
+				var sr: Rect2 = s
+				if sr.has_point(b["pos"]):
 					_spawn_particles(b["pos"], Color(0.95, 0.80, 0.45), 4)
 					hit = true
 					break
 		if not hit and bool(b["from_player"]):
-			# Check undead hits
 			for u in undead_list:
 				if u.state != "DEAD" and u.get_rect().has_point(b["pos"]):
 					var died := u.take_damage(float(b["damage"]), signf(b["vel"].x))
@@ -177,12 +232,11 @@ func _step_bullets(dt: float, solids: Array) -> void:
 					if died:
 						GameState.undead_kills += 1
 						GameState.scrap += 3 if u.kind == "brute" else 1
-						_spawn_particles(u.pos - Vector2(0, 36), Color(0.55, 0.58, 0.56), 18) # Stylized ash dissolve
+						_spawn_particles(u.pos - Vector2(0, 36), Color(0.55, 0.58, 0.56), 18)
 						if player.grabbed_by == u:
 							player.grabbed_by = null
 					hit = true
 					break
-			# Check hostile living raider hits
 			if not hit:
 				for npc in living_npcs:
 					if npc.state == "HOSTILE_COMBAT" and npc.get_rect().has_point(b["pos"]):
@@ -212,9 +266,35 @@ func _spawn_particles(origin: Vector2, col: Color, count: int) -> void:
 		})
 
 func _try_interact() -> void:
-	if absf(player.pos.x - float(level_data["safehouse_x"])) < 85.0:
-		safehouse_reached.emit()
+	# 1. Pick lock on Raider Holding Pen gate if captured
+	if GameState.captured_in_pen and absf(player.pos.x - LevelData.RAIDER_PEN_GATE_X) < 95.0:
+		GameState.captured_in_pen = false
+		AudioSynth.play("pickup")
+		banner_notice.emit("Picked the holding pen lock! Grab your gear stash just outside.")
 		return
+
+	# 2. Reclaim Raider Gear Stash
+	if not GameState.raider_stash_items.is_empty() and player.pos.distance_to(LevelData.RAIDER_STASH_POS) < 85.0:
+		if GameState.retrieve_raider_stash():
+			AudioSynth.play("pickup")
+			banner_notice.emit("Reclaimed all stashed scrap and ammo from the raider crate!")
+			return
+
+	# 3. Safehouse workbench
+	for sh in level_data["safehouses"]:
+		if absf(player.pos.x - float(sh["x"])) < 90.0:
+			GameState.last_checkpoint_pos = Vector2(float(sh["x"]), float(level_data["ground_y"]))
+			safehouse_reached.emit()
+			return
+
+	# 4. Evac helipad
+	if absf(player.pos.x - float(level_data["evac_x"])) < 95.0:
+		_evac_triggered = true
+		simulation_paused = true
+		evac_reached.emit()
+		return
+
+	# 5. Loot crates
 	for c in crates:
 		if not bool(c["opened"]) and player.pos.distance_to(c["pos"]) < 72.0:
 			c["opened"] = true
@@ -281,7 +361,6 @@ func _read_input() -> Dictionary:
 	_prev_mash = mash_now
 	return out
 
-# Advance nearby undead closer during a consensual scene so the trade-off is real
 func advance_undead_during_scene(seconds: float) -> void:
 	for u in undead_list:
 		if u.state == "DEAD":
@@ -298,11 +377,14 @@ func _draw() -> void:
 		vp = Vector2(1280, 720)
 	var shake := Vector2(randf_range(-camera_shake, camera_shake), randf_range(-camera_shake, camera_shake)) if camera_shake > 0.1 else Vector2.ZERO
 	var cam := camera_pos + shake
+	var view_min_x := cam.x - 160.0
+	var view_max_x := cam.x + vp.x + 160.0
 
-	# Sky gradient based on time of day
+	# Current zone sky colors (smoothly changes across the seamless world)
+	var zone := LevelData.get_zone_at(player.pos.x)
 	var night_factor := _night_blend()
-	var sky_top: Color = level_data["sky_day_top"].lerp(level_data["sky_night_top"], night_factor)
-	var sky_bot: Color = level_data["sky_day_bot"].lerp(level_data["sky_night_bot"], night_factor)
+	var sky_top: Color = zone["sky_day_top"].lerp(zone["sky_night_top"], night_factor)
+	var sky_bot: Color = zone["sky_day_bot"].lerp(zone["sky_night_bot"], night_factor)
 	for band in 8:
 		var t := float(band) / 8.0
 		var col := sky_top.lerp(sky_bot, t)
@@ -316,49 +398,70 @@ func _draw() -> void:
 	else:
 		draw_circle(Vector2(orb_x, orb_y), 36.0, Color(0.98, 0.72, 0.36, 0.82))
 
-	# Parallax ruined skyline silhouettes
-	var is_hosp := str(level_data.get("theme", "city")) == "hospital"
+	# Parallax silhouettes adapted per zone
 	var far_col := Color(0.10, 0.11, 0.14, 0.85).lerp(Color(0.05, 0.06, 0.09, 0.92), night_factor)
+	var w_col: Color = zone["window_col"]
 	for i in 18:
 		var bx := fposmod(float(i) * 190.0 - cam.x * 0.25, vp.x + 260.0) - 130.0
 		var bh := 140.0 + float((i * 73) % 150)
 		draw_rect(Rect2(bx, vp.y - bh - 120.0, 110.0, bh + 120.0), far_col)
-		# Lit amber/teal windows
-		var w_col := Color(0.40, 0.82, 0.76, 0.35) if is_hosp else Color(0.95, 0.68, 0.28, 0.35)
 		if i % 3 == 0:
 			draw_rect(Rect2(bx + 22.0, vp.y - bh - 90.0, 14.0, 18.0), w_col)
 			draw_rect(Rect2(bx + 54.0, vp.y - bh - 62.0, 14.0, 18.0), w_col)
 
-	# World-space transform
 	draw_set_transform(-cam, 0.0, Vector2.ONE)
 
-	# Solid ground & cover blocks
-	for s in level_data["solids"]:
+	# Zone boundary landmark arches (visual transition cues, zero loading screens!)
+	for z_b in [3600.0, 7200.0, 10800.0]:
+		if z_b >= view_min_x and z_b <= view_max_x:
+			draw_rect(Rect2(z_b - 10, 340, 20, 240), Color(0.28, 0.30, 0.32))
+			draw_rect(Rect2(z_b - 55, 340, 110, 24), Color(0.84, 0.56, 0.22))
+
+	# Solids (culled to camera view)
+	for s in _active_solids():
 		var r: Rect2 = s
 		if r.position.x < 0.0 and r.size.x <= 100.0:
 			continue
 		if r.position.x >= float(level_data["width"]):
 			continue
+		if r.position.x + r.size.x < view_min_x or r.position.x > view_max_x:
+			continue
 		if r.size.y > 150.0 and r.size.x > 500.0:
-			# Road / asphalt
-			draw_rect(r, Color(0.16, 0.16, 0.18))
-			draw_rect(Rect2(r.position.x, r.position.y, r.size.x, 12.0), Color(0.28, 0.26, 0.24))
-			# Road dashes
-			for rx in range(0, int(level_data["width"]), 110):
+			draw_rect(Rect2(view_min_x, r.position.y, view_max_x - view_min_x, r.size.y), Color(0.16, 0.16, 0.18))
+			draw_rect(Rect2(view_min_x, r.position.y, view_max_x - view_min_x, 12.0), Color(0.28, 0.26, 0.24))
+			var start_dash := int(floor(maxf(0.0, view_min_x) / 110.0)) * 110
+			for rx in range(start_dash, int(minf(float(level_data["width"]), view_max_x)), 110):
 				draw_rect(Rect2(float(rx), r.position.y + 28.0, 52.0, 6.0), Color(0.68, 0.56, 0.24, 0.55))
 		else:
 			draw_rect(r, Color(0.24, 0.22, 0.21))
 			draw_rect(r, Color(0.42, 0.36, 0.32), false, 2.0)
 
-	# One-way platforms
+	# Raider Holding Pen bars & Gear Stash
+	var pen_r: Rect2 = level_data["raider_pen_rect"]
+	if pen_r.position.x + pen_r.size.x >= view_min_x and pen_r.position.x <= view_max_x:
+		draw_rect(pen_r, Color(0.14, 0.10, 0.10, 0.45))
+		if GameState.captured_in_pen:
+			var gx := LevelData.RAIDER_PEN_GATE_X
+			draw_line(Vector2(gx, 420), Vector2(gx, 580), Color(0.86, 0.32, 0.24), 6.0)
+	if not GameState.raider_stash_items.is_empty():
+		var sp := LevelData.RAIDER_STASH_POS
+		if sp.x >= view_min_x and sp.x <= view_max_x:
+			draw_rect(Rect2(sp.x - 18, sp.y - 26, 36, 26), Color(0.92, 0.68, 0.22))
+			draw_rect(Rect2(sp.x - 18, sp.y - 26, 36, 26), Color(1, 1, 1, 0.9), false, 2.0)
+
+	# One-way platforms (culled)
 	for ow in level_data["one_ways"]:
 		var r: Rect2 = ow
+		if r.position.x + r.size.x < view_min_x or r.position.x > view_max_x:
+			continue
 		draw_rect(r, Color(0.34, 0.26, 0.22))
 		draw_rect(Rect2(r.position.x, r.position.y, r.size.x, 4.0), Color(0.76, 0.52, 0.28))
 
-	# Ladders
+	# Ladders (culled)
 	for lad in level_data["ladders"]:
 		var r: Rect2 = lad
+		if r.position.x + r.size.x < view_min_x or r.position.x > view_max_x:
+			continue
 		draw_line(Vector2(r.position.x + 6, r.position.y), Vector2(r.position.x + 6, r.position.y + r.size.y), Color(0.62, 0.56, 0.46), 4.0)
 		draw_line(Vector2(r.position.x + r.size.x - 6, r.position.y), Vector2(r.position.x + r.size.x - 6, r.position.y + r.size.y), Color(0.62, 0.56, 0.46), 4.0)
 		var ry := r.position.y + 12.0
@@ -366,17 +469,32 @@ func _draw() -> void:
 			draw_line(Vector2(r.position.x + 6, ry), Vector2(r.position.x + r.size.x - 6, ry), Color(0.74, 0.66, 0.52), 3.0)
 			ry += 22.0
 
-	# Safehouse Exit Bunker
-	var sh_x := float(level_data["safehouse_x"])
+	# Safehouse Checkpoints
 	var sh_y := float(level_data["ground_y"])
-	draw_rect(Rect2(sh_x - 54, sh_y - 120, 108, 120), Color(0.18, 0.24, 0.22))
-	draw_rect(Rect2(sh_x - 54, sh_y - 120, 108, 120), Color(0.32, 0.82, 0.58), false, 3.0)
-	draw_rect(Rect2(sh_x - 24, sh_y - 76, 48, 76), Color(0.10, 0.14, 0.13))
-	draw_circle(Vector2(sh_x, sh_y - 102), 8.0, Color(0.28, 0.92, 0.58))
+	for sh in level_data["safehouses"]:
+		var sh_x := float(sh["x"])
+		if sh_x + 80.0 < view_min_x or sh_x - 80.0 > view_max_x:
+			continue
+		draw_rect(Rect2(sh_x - 54, sh_y - 120, 108, 120), Color(0.18, 0.24, 0.22))
+		draw_rect(Rect2(sh_x - 54, sh_y - 120, 108, 120), Color(0.32, 0.82, 0.58), false, 3.0)
+		draw_rect(Rect2(sh_x - 24, sh_y - 76, 48, 76), Color(0.10, 0.14, 0.13))
+		draw_circle(Vector2(sh_x, sh_y - 102), 8.0, Color(0.28, 0.92, 0.58))
 
-	# Loot crates
+	# Evac Helipad & Extraction Chopper at far end of continuous map
+	var ex := float(level_data["evac_x"])
+	if ex + 200.0 >= view_min_x and ex - 200.0 <= view_max_x:
+		draw_rect(Rect2(ex - 95, sh_y - 10, 190, 10), Color(0.88, 0.68, 0.22))
+		# Stylized extraction helicopter fuselage & spinning rotor
+		draw_rect(Rect2(ex - 65, sh_y - 86, 130, 44), Color(0.22, 0.30, 0.28))
+		draw_rect(Rect2(ex + 25, sh_y - 80, 34, 24), Color(0.46, 0.82, 0.92, 0.85))
+		draw_line(Vector2(ex - 110, sh_y - 98), Vector2(ex + 110, sh_y - 98), Color(0.82, 0.84, 0.88), 4.0)
+		draw_circle(Vector2(ex, sh_y - 112), 10.0, Color(0.28, 0.96, 0.58))
+
+	# Loot crates (culled)
 	for c in crates:
 		var cp: Vector2 = c["pos"]
+		if cp.x < view_min_x or cp.x > view_max_x:
+			continue
 		var opened := bool(c["opened"])
 		var col := Color(0.26, 0.26, 0.26) if opened else Color(0.72, 0.46, 0.18)
 		if str(c["kind"]) == "medkit" and not opened:
@@ -386,23 +504,22 @@ func _draw() -> void:
 		draw_rect(Rect2(cp.x - 16, cp.y - 26, 32, 26), col)
 		draw_rect(Rect2(cp.x - 16, cp.y - 26, 32, 26), Color(0.95, 0.92, 0.84, 0.75), false, 1.8)
 
-	# Living 21+ NPCs
+	# Living 21+ NPCs (culled, with jiggle!)
 	for npc in living_npcs:
-		if npc.state == "DEFEATED":
+		if npc.state == "DEFEATED" or npc.pos.x < view_min_x or npc.pos.x > view_max_x:
 			continue
 		var w := "pistol" if npc.state == "HOSTILE_COMBAT" else ""
-		BodyDrawer.draw_platformer_body(self, npc.pos, npc.facing, npc.profile, "idle", npc.anim_time, w)
-		# Floating living indicator
+		BodyDrawer.draw_platformer_body(self, npc.pos, npc.facing, npc.profile, npc.anim_state, npc.anim_time, w, 0.0, 0.0, false, 1.0, 1.0, 0.0, npc.jiggle)
 		var tag_col := Color(0.92, 0.34, 0.30) if npc.state == "HOSTILE_COMBAT" else Color(0.36, 0.86, 0.72)
 		draw_circle(Vector2(npc.pos.x, npc.pos.y - 92.0 * npc.profile.height_scale()), 5.5, tag_col)
 
-	# Undead enemies
+	# Undead enemies (culled, with lunge/stagger)
 	for u in undead_list:
-		if u.state == "DEAD":
+		if u.state == "DEAD" or u.pos.x < view_min_x or u.pos.x > view_max_x:
 			continue
-		BodyDrawer.draw_undead(self, u.pos, u.facing, u.kind, u.anim_time, u.hp / u.max_hp, u.flash_timer)
+		BodyDrawer.draw_undead(self, u.pos, u.facing, u.kind, u.anim_time, u.hp / u.max_hp, u.flash_timer, u.lunge_timer, u.stagger_timer)
 
-	# Player
+	# Player (with squash & stretch, reload tilt, and live jiggle!)
 	BodyDrawer.draw_platformer_body(
 		self,
 		player.pos,
@@ -413,23 +530,24 @@ func _draw() -> void:
 		GameState.active_weapon,
 		player.recoil,
 		player.muzzle_flash,
-		player.grabbed_by != null
+		player.grabbed_by != null,
+		player.squash_x,
+		player.squash_y,
+		player.reload_progress(),
+		player.jiggle
 	)
 
-	# Grab escape bar above player
 	if player.grabbed_by != null:
 		var bar_pos := Vector2(player.pos.x - 36, player.pos.y - 96)
 		draw_rect(Rect2(bar_pos, Vector2(72, 10)), Color(0.10, 0.10, 0.12, 0.9))
 		draw_rect(Rect2(bar_pos, Vector2(72 * clampf(player.grab_escape_progress, 0.0, 1.0), 10)), Color(0.96, 0.68, 0.20))
 
-	# Bullets
 	for b in bullets:
 		var p: Vector2 = b["pos"]
 		var v: Vector2 = b["vel"].normalized() * 14.0
 		var col := Color(1.0, 0.90, 0.42) if bool(b["from_player"]) else Color(1.0, 0.36, 0.32)
 		draw_line(p - v, p, col, 3.2, true)
 
-	# Ash & spark particles
 	for pt in particles:
 		draw_circle(pt["pos"], float(pt["size"]), pt["color"])
 

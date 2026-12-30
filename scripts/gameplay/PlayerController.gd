@@ -23,6 +23,7 @@ var drop_through_timer: float = 0.0
 # Combat & weapons
 var fire_cooldown: float = 0.0
 var reload_timer: float = 0.0
+var reload_duration: float = 1.0
 var is_reloading: bool = false
 var recoil: float = 0.0
 var muzzle_flash: float = 0.0
@@ -32,18 +33,25 @@ var invuln_timer: float = 0.0
 var grabbed_by: Variant = null
 var grab_escape_progress: float = 0.0
 
-# Defeat / knockdown state (NEVER triggers a sexual scene)
-var defeated_knockdown_timer: float = 0.0
+# Knockdown state (triggers NON-SEXUAL Knockdown Prompt; NEVER triggers a sex scene)
+var knockdown_pending: bool = false
 var defeat_count: int = 0
 
+# Smooth animation, squash & stretch, and allocation-free jiggle physics
 var anim_state: String = "idle"
 var anim_time: float = 0.0
+var squash_x: float = 1.0
+var squash_y: float = 1.0
+var _stride_phase: float = 0.0
+var _was_on_ground: bool = false
+var jiggle: JiggleBody = JiggleBody.new()
 
 func reset_at(spawn_pos: Vector2) -> void:
 	pos = spawn_pos
 	vel = Vector2.ZERO
 	facing = 1.0
 	on_ground = false
+	_was_on_ground = false
 	on_ladder = false
 	coyote_timer = 0.0
 	jump_buffer_timer = 0.0
@@ -53,25 +61,37 @@ func reset_at(spawn_pos: Vector2) -> void:
 	is_reloading = false
 	recoil = 0.0
 	muzzle_flash = 0.0
-	invuln_timer = 0.6
+	invuln_timer = 0.65
 	grabbed_by = null
 	grab_escape_progress = 0.0
-	defeated_knockdown_timer = 0.0
+	knockdown_pending = false
+	squash_x = 1.0
+	squash_y = 1.0
+	jiggle.reset()
 
 func get_rect() -> Rect2:
 	return Rect2(pos.x - HALF_W, pos.y - HEIGHT, HALF_W * 2.0, HEIGHT)
 
+func reload_progress() -> float:
+	if not is_reloading or reload_duration <= 0.0:
+		return 0.0
+	return clampf(1.0 - (reload_timer / reload_duration), 0.0, 1.0)
+
 func step(dt: float, input_state: Dictionary, solids: Array, one_ways: Array, ladders: Array, world_width: float) -> Dictionary:
-	var events := {"jumped": false, "shots": [], "reloaded": false, "escaped_grab": false, "defeated": false}
+	var events := {"jumped": false, "shots": [], "reloaded": false, "escaped_grab": false, "knockdown": false}
 	anim_time += dt
 	fire_cooldown = maxf(0.0, fire_cooldown - dt)
-	recoil = maxf(0.0, recoil - dt * 5.0)
+	recoil = maxf(0.0, recoil - dt * 5.5)
 	muzzle_flash = maxf(0.0, muzzle_flash - dt * 14.0)
 	invuln_timer = maxf(0.0, invuln_timer - dt)
 	drop_through_timer = maxf(0.0, drop_through_timer - dt)
 
-	if defeated_knockdown_timer > 0.0:
-		defeated_knockdown_timer = maxf(0.0, defeated_knockdown_timer - dt)
+	# Smoothly relax squash & stretch back to (1, 1)
+	squash_x = lerpf(squash_x, 1.0, minf(1.0, dt * 12.0))
+	squash_y = lerpf(squash_y, 1.0, minf(1.0, dt * 12.0))
+	jiggle.step(dt, GameState.player_profile)
+
+	if knockdown_pending:
 		return events
 
 	# Reload progress
@@ -88,6 +108,7 @@ func step(dt: float, input_state: Dictionary, solids: Array, one_ways: Array, la
 		if bool(input_state.get("mash_pressed", false)):
 			grab_escape_progress += 0.36
 			GameState.stamina = maxf(0.0, GameState.stamina - 3.0)
+			jiggle.impulse(18.0, -facing * 12.0, GameState.player_profile)
 		if grab_escape_progress >= 1.0:
 			events["escaped_grab"] = true
 			if is_instance_valid(grabbed_by) or typeof(grabbed_by) == TYPE_OBJECT:
@@ -96,10 +117,13 @@ func step(dt: float, input_state: Dictionary, solids: Array, one_ways: Array, la
 			grabbed_by = null
 			grab_escape_progress = 0.0
 			invuln_timer = 0.85
+			squash_x = 1.15
+			squash_y = 0.88
 		return events
 
-	# Stamina regeneration (no hunger or thirst)
-	GameState.stamina = minf(GameState.max_stamina, GameState.stamina + 14.0 * dt)
+	# Stamina regeneration (respects Injured debuff cap; NO hunger or thirst)
+	var eff_max_stam := GameState.get_effective_max_stamina()
+	GameState.stamina = minf(eff_max_stam, GameState.stamina + 14.0 * dt)
 
 	var move_x := float(input_state.get("move_x", 0.0))
 	var move_y := float(input_state.get("move_y", 0.0))
@@ -120,18 +144,22 @@ func step(dt: float, input_state: Dictionary, solids: Array, one_ways: Array, la
 	else:
 		on_ladder = false
 
+	var eff_speed := MOVE_SPEED * GameState.get_move_speed_mult()
 	if on_ladder:
-		vel.x = move_x * (MOVE_SPEED * 0.65)
+		vel.x = move_x * (eff_speed * 0.65)
 		vel.y = move_y * CLIMB_SPEED
 		if jump_pressed:
 			on_ladder = false
 			vel.y = JUMP_VELOCITY * 0.88
+			squash_x = 0.84
+			squash_y = 1.20
+			jiggle.impulse(-42.0, 0.0, GameState.player_profile)
 			events["jumped"] = true
 		anim_state = "climb"
 	else:
 		# Horizontal acceleration
-		var target_vx := move_x * MOVE_SPEED
-		var accel := 1800.0 if on_ground else 1150.0
+		var target_vx := move_x * eff_speed
+		var accel := 1850.0 if on_ground else 1180.0
 		vel.x = move_toward(vel.x, target_vx, accel * dt)
 
 		# Coyote time & jump buffering
@@ -142,7 +170,6 @@ func step(dt: float, input_state: Dictionary, solids: Array, one_ways: Array, la
 
 		if jump_pressed:
 			if move_y > 0.5 and on_ground:
-				# Drop through one-way platform
 				drop_through_timer = 0.22
 				on_ground = false
 				pos.y += 3.0
@@ -157,6 +184,9 @@ func step(dt: float, input_state: Dictionary, solids: Array, one_ways: Array, la
 			coyote_timer = 0.0
 			jump_buffer_timer = 0.0
 			GameState.stamina = maxf(0.0, GameState.stamina - 4.0)
+			squash_x = 0.82
+			squash_y = 1.22
+			jiggle.impulse(-58.0, -facing * 14.0, GameState.player_profile)
 			events["jumped"] = true
 
 		# Variable jump height cut when releasing jump early
@@ -170,6 +200,12 @@ func step(dt: float, input_state: Dictionary, solids: Array, one_ways: Array, la
 			anim_state = "jump"
 		elif absf(vel.x) > 20.0:
 			anim_state = "run"
+			var prev_s := sin(_stride_phase)
+			_stride_phase += dt * 13.0
+			var cur_s := sin(_stride_phase)
+			# Footstep impulse into jiggle springs on each stride contact
+			if (prev_s < 0.0 and cur_s >= 0.0) or (prev_s > 0.0 and cur_s <= 0.0):
+				jiggle.impulse(28.0, -facing * 10.0, GameState.player_profile)
 		else:
 			anim_state = "idle"
 
@@ -178,31 +214,34 @@ func step(dt: float, input_state: Dictionary, solids: Array, one_ways: Array, la
 	pos.x = clampf(pos.x, 20.0, world_width - 20.0)
 	var r := get_rect()
 	for s in solids:
-		if r.intersects(s):
+		var sr: Rect2 = s
+		if r.intersects(sr):
 			if vel.x > 0.0:
-				pos.x = s.position.x - HALF_W
+				pos.x = sr.position.x - HALF_W
 			elif vel.x < 0.0:
-				pos.x = s.position.x + s.size.x + HALF_W
+				pos.x = sr.position.x + sr.size.x + HALF_W
 			vel.x = 0.0
 			r = get_rect()
 
 	# Move & collide Y
 	var prev_bottom := pos.y
+	var fall_vy := vel.y
 	pos.y += vel.y * dt
 	on_ground = false
 	r = get_rect()
 	for s in solids:
-		if r.intersects(s):
+		var sr: Rect2 = s
+		if r.intersects(sr):
 			if vel.y >= 0.0:
-				pos.y = s.position.y
+				pos.y = sr.position.y
 				vel.y = 0.0
 				on_ground = true
 			elif vel.y < 0.0:
-				pos.y = s.position.y + s.size.y + HEIGHT
+				pos.y = sr.position.y + sr.size.y + HEIGHT
 				vel.y = 0.0
 			r = get_rect()
 
-	# One-way platforms (collide only when falling from above and not dropping through)
+	# One-way platforms
 	if not on_ladder and vel.y >= 0.0 and drop_through_timer <= 0.0:
 		for ow in one_ways:
 			var ow_r: Rect2 = ow
@@ -211,6 +250,14 @@ func step(dt: float, input_state: Dictionary, solids: Array, one_ways: Array, la
 				pos.y = ow_r.position.y
 				vel.y = 0.0
 				on_ground = true
+
+	# Landing impact squash & jiggle impulse
+	if on_ground and not _was_on_ground and fall_vy > 140.0:
+		var impact := clampf(fall_vy / 620.0, 0.25, 1.0)
+		squash_x = 1.0 + 0.22 * impact
+		squash_y = 1.0 - 0.18 * impact
+		jiggle.impulse(95.0 * impact, 0.0, GameState.player_profile)
+	_was_on_ground = on_ground
 
 	# Reload input
 	if reload_pressed and not is_reloading:
@@ -222,13 +269,15 @@ func step(dt: float, input_state: Dictionary, solids: Array, one_ways: Array, la
 		if not shots.is_empty():
 			events["shots"] = shots
 
+	GameState.player_pos = pos
 	return events
 
 func _find_ladder(ladders: Array) -> Rect2:
 	var body_center := Vector2(pos.x, pos.y - HEIGHT * 0.5)
 	for lad in ladders:
-		if lad.has_point(body_center) or lad.has_point(Vector2(pos.x, pos.y - 6.0)):
-			return lad
+		var lr: Rect2 = lad
+		if lr.has_point(body_center) or lr.has_point(Vector2(pos.x, pos.y - 6.0)):
+			return lr
 	return Rect2()
 
 func start_reload() -> bool:
@@ -241,7 +290,8 @@ func start_reload() -> bool:
 	if cur_mag >= mag_max or reserve <= 0:
 		return false
 	is_reloading = true
-	reload_timer = float(st["reload_time"])
+	reload_duration = float(st["reload_time"])
+	reload_timer = reload_duration
 	AudioSynth.play("reload")
 	return true
 
@@ -267,8 +317,12 @@ func try_shoot() -> Array:
 		return []
 	GameState.mag_ammo[wid] = cur_mag - 1
 	fire_cooldown = float(st["fire_rate"])
-	recoil = minf(1.0, float(st["recoil_kick"]) / 10.0)
+	var kick := float(st["recoil_kick"])
+	recoil = minf(1.0, kick / 10.0)
 	muzzle_flash = 1.0
+	squash_x = 0.94
+	squash_y = 1.04
+	jiggle.impulse(10.0, -facing * kick * 3.8, GameState.player_profile)
 	AudioSynth.play(wid)
 	AudioSynth.vibrate(18 if wid != "shotgun" else 35)
 
@@ -291,19 +345,21 @@ func try_shoot() -> Array:
 	return shots
 
 func take_damage(amount: float) -> bool:
-	if invuln_timer > 0.0 or defeated_knockdown_timer > 0.0:
+	if invuln_timer > 0.0 or knockdown_pending:
 		return false
 	GameState.hp = maxf(0.0, GameState.hp - amount)
 	invuln_timer = 0.45
+	squash_x = 1.18
+	squash_y = 0.85
+	jiggle.impulse(48.0, -facing * 45.0, GameState.player_profile)
 	AudioSynth.play("hit")
 	AudioSynth.vibrate(40)
 	GameState.state_changed.emit()
 	if GameState.hp <= 0.0:
-		# Defeat: knockdown, small scrap loss, checkpoint respawn. NEVER triggers any sexual scene.
+		# Freezes for NON-SEXUAL Knockdown Prompt (Restart vs Accept Consequences). NEVER triggers a sex scene.
 		grabbed_by = null
 		grab_escape_progress = 0.0
-		defeated_knockdown_timer = 0.9
+		knockdown_pending = true
 		defeat_count += 1
-		GameState.scrap = maxi(0, GameState.scrap - 5)
 		return true
 	return false

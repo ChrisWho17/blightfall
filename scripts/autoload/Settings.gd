@@ -9,6 +9,8 @@ var audio_enabled: bool = true
 var master_volume: float = 0.8
 var controls_scale: float = 1.0
 var haptics_enabled: bool = true
+var jiggle_enabled: bool = true
+var jiggle_intensity: float = 1.0 # 0.0 .. 2.0
 
 signal settings_changed
 
@@ -24,6 +26,8 @@ func to_dict() -> Dictionary:
 		"master_volume": master_volume,
 		"controls_scale": controls_scale,
 		"haptics_enabled": haptics_enabled,
+		"jiggle_enabled": jiggle_enabled,
+		"jiggle_intensity": jiggle_intensity,
 	}
 
 func from_dict(d: Dictionary) -> void:
@@ -34,6 +38,8 @@ func from_dict(d: Dictionary) -> void:
 	master_volume = clampf(float(d.get("master_volume", 0.8)), 0.0, 1.0)
 	controls_scale = clampf(float(d.get("controls_scale", 1.0)), 0.8, 1.3)
 	haptics_enabled = bool(d.get("haptics_enabled", true))
+	jiggle_enabled = bool(d.get("jiggle_enabled", true))
+	jiggle_intensity = clampf(float(d.get("jiggle_intensity", 1.0)), 0.0, 2.0)
 	settings_changed.emit()
 
 func save_settings(path: String = SETTINGS_PATH) -> bool:

@@ -8,7 +8,9 @@ var working_profile: BodyProfile = BodyProfile.make_default_player()
 var _portrait: PortraitCanvas
 var _summary: Label
 var _name_edit: LineEdit
-var _anatomy_btn: Button
+var _male_btn: Button
+var _female_btn: Button
+var _futa_btn: Button
 var _species_btn: Button
 var _clothed_btn: Button
 var _sliders: Dictionary = {}
@@ -90,25 +92,33 @@ func _build_ui() -> void:
 	right_v.add_theme_constant_override("separation", 10)
 	right_panel.add_child(right_v)
 
-	# Top row: Name, Anatomy, Species, Colors
+	# Top row: Name + Explicit M / F / Futa Identity Picker
 	var top_row := HBoxContainer.new()
-	top_row.add_theme_constant_override("separation", 10)
+	top_row.add_theme_constant_override("separation", 8)
 	right_v.add_child(top_row)
 
 	top_row.add_child(UIKit.make_label("Name:", 15))
 	_name_edit = LineEdit.new()
-	_name_edit.custom_minimum_size = Vector2(160, 38)
+	_name_edit.custom_minimum_size = Vector2(140, 38)
 	_name_edit.text_changed.connect(func(t: String):
 		working_profile.display_name = t.strip_edges() if t.strip_edges() != "" else "Survivor"
 		_update_preview()
 	)
 	top_row.add_child(_name_edit)
 
-	_anatomy_btn = UIKit.make_button("Anatomy: Futa", Color(0.30, 0.26, 0.36), Vector2(150, 38), 14)
-	_anatomy_btn.pressed.connect(_cycle_anatomy)
-	top_row.add_child(_anatomy_btn)
+	_male_btn = UIKit.make_button("Male", Color(0.24, 0.30, 0.42), Vector2(88, 38), 14)
+	_male_btn.pressed.connect(func(): _set_anatomy("male"))
+	top_row.add_child(_male_btn)
 
-	_species_btn = UIKit.make_button("Species: Human", Color(0.26, 0.32, 0.30), Vector2(155, 38), 14)
+	_female_btn = UIKit.make_button("Female", Color(0.38, 0.24, 0.36), Vector2(96, 38), 14)
+	_female_btn.pressed.connect(func(): _set_anatomy("female"))
+	top_row.add_child(_female_btn)
+
+	_futa_btn = UIKit.make_button("Futa", Color(0.42, 0.26, 0.46), Vector2(88, 38), 14)
+	_futa_btn.pressed.connect(func(): _set_anatomy("futa"))
+	top_row.add_child(_futa_btn)
+
+	_species_btn = UIKit.make_button("Species: Human", Color(0.26, 0.32, 0.30), Vector2(145, 38), 14)
 	_species_btn.pressed.connect(_cycle_species)
 	top_row.add_child(_species_btn)
 
@@ -141,7 +151,6 @@ func _build_ui() -> void:
 	)
 	color_row.add_child(out_btn)
 
-	# 2-column grid of body sliders
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 20)
@@ -159,7 +168,6 @@ func _build_ui() -> void:
 	_add_slider(grid, "cock_girth_in", "Girth (in)", 4.0, 8.5, 0.1)
 	_add_slider(grid, "ball_size", "Ball Size", 0.2, 1.0, 0.02)
 
-	# Bottom action buttons
 	var bottom := HBoxContainer.new()
 	bottom.add_theme_constant_override("separation", 14)
 	right_v.add_child(bottom)
@@ -204,9 +212,12 @@ func _add_slider(parent: Control, key: String, title: String, min_v: float, max_
 	box.add_child(sl)
 	_sliders[key] = {"slider": sl, "label": lbl, "title": title, "max_v": max_v, "box": box}
 
-func _cycle_anatomy() -> void:
-	var idx := BodyProfile.ANATOMIES.find(working_profile.sex_anatomy)
-	working_profile.sex_anatomy = BodyProfile.ANATOMIES[(idx + 1) % BodyProfile.ANATOMIES.size()]
+func _set_anatomy(anat: String) -> void:
+	working_profile.sex_anatomy = anat
+	if anat == "male" and working_profile.bust > 0.25:
+		working_profile.bust = 0.08
+	elif anat != "male" and working_profile.bust < 0.2:
+		working_profile.bust = 0.56
 	working_profile.ensure_anatomy_consistency()
 	_sync_from_profile()
 
@@ -235,7 +246,9 @@ func _randomize_body() -> void:
 
 func _sync_from_profile() -> void:
 	_name_edit.text = working_profile.display_name
-	_anatomy_btn.text = "Anatomy: %s" % working_profile.sex_anatomy.capitalize()
+	_male_btn.text = "● Male" if working_profile.sex_anatomy == "male" else "Male"
+	_female_btn.text = "● Female" if working_profile.sex_anatomy == "female" else "Female"
+	_futa_btn.text = "● Futa" if working_profile.sex_anatomy == "futa" else "Futa"
 	_species_btn.text = "Species: %s" % working_profile.species.capitalize()
 	_species_btn.disabled = not Settings.furries_enabled
 	var show_cock := working_profile.has_penis()
@@ -256,4 +269,4 @@ func _sync_from_profile() -> void:
 func _update_preview() -> void:
 	_portrait.profile = working_profile
 	_portrait.queue_redraw()
-	_summary.text = working_profile.summary_line()
+	_summary.text = "%s · Identity: %s (unique endgame)" % [working_profile.summary_line(), working_profile.sex_anatomy.capitalize()]
