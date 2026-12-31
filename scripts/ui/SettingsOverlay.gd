@@ -5,6 +5,7 @@ signal closed
 
 var _auto_accept_chk: CheckButton
 var _furries_chk: CheckButton
+var _cnc_chk: CheckButton
 var _jiggle_chk: CheckButton
 var _jiggle_slider: HSlider
 var _jiggle_lbl: Label
@@ -61,6 +62,15 @@ func _build_ui() -> void:
 		Settings.settings_changed.emit()
 	)
 	v.add_child(_furries_chk)
+
+	_cnc_chk = CheckButton.new()
+	_cnc_chk.text = "CNC Ambush (OFF by default — requires negotiated safehouse pact)"
+	_cnc_chk.toggled.connect(func(on: bool):
+		Settings.cnc_ambush_enabled = on
+		Settings.save_settings()
+		Settings.settings_changed.emit()
+	)
+	v.add_child(_cnc_chk)
 
 	_jiggle_chk = CheckButton.new()
 	_jiggle_chk.text = "Soft-Body Jiggle Physics (bust, butt, thighs, belly, balls)"

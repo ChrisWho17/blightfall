@@ -6,6 +6,12 @@ const FURRY_SPECIES := ["wolf", "fox", "cat", "bunny", "dragon"]
 const ANATOMIES := ["female", "male", "futa"]
 const COCK_STYLES_HUMAN := ["human"]
 const COCK_STYLES_ALL := ["human", "canine", "equine", "draconic"]
+const NIPPLE_STYLES := ["normal", "puffy", "pointy"]
+const HAIR_STYLES := ["bob", "long", "ponytail", "cropped", "wavy"]
+const TOP_STYLES := ["jacket", "tank_top", "hoodie", "crop_top"]
+const BOTTOM_STYLES := ["jeans", "cargo_pants", "shorts", "skirt"]
+const UNDERWEAR_STYLES := ["bra_briefs", "lace", "tactical", "none"]
+const BOOTS_STYLES := ["combat_boots", "sneakers"]
 
 const SKIN_PALETTE := [
 	Color(0.95, 0.82, 0.72),
@@ -68,6 +74,19 @@ var cock_length_in: float = 0.0 # 0 if none, else 4.5..13.0
 var cock_girth_in: float = 0.0 # 0 if none, else 4.0..8.5
 var ball_size: float = 0.0 # 0 if none, else 0.2..1.0
 var cock_style: String = "human"
+var perkiness: float = 0.62 # 0.2 soft .. 1.0 perky
+var nipple_style: String = "normal" # normal, puffy, pointy
+var nipple_size: float = 0.50 # 0.2 .. 1.0
+var hair_style: String = "long"
+
+# Multi-layer survivor clothing system
+var top_style: String = "jacket"
+var bottom_style: String = "cargo_pants"
+var underwear_style: String = "bra_briefs"
+var boots_style: String = "combat_boots"
+var top_color: Color = Color(0.24, 0.30, 0.26)
+var bottom_color: Color = Color(0.18, 0.21, 0.27)
+var underwear_color: Color = Color(0.18, 0.14, 0.20)
 
 var skin_color: Color = Color(0.89, 0.71, 0.58)
 var hair_color: Color = Color(0.22, 0.15, 0.11)
@@ -79,6 +98,22 @@ var pregnant: bool = false
 var preg_days: float = 0.0
 var preg_partner: String = ""
 var preg_count: int = 0
+
+
+# Guaranteed consistent species & skin rendering: anthro only when Furries setting is ON and profile is anthro.
+func effective_species() -> String:
+	if Settings.furries_enabled and species != SPECIES_HUMAN:
+		return species
+	return SPECIES_HUMAN
+
+func effective_skin_color() -> Color:
+	if effective_species() != SPECIES_HUMAN:
+		return skin_color
+	# If profile was originally generated with a fur color while furries was on, map cleanly to a human skin tone
+	for fc in FUR_PALETTE:
+		if skin_color.is_equal_approx(fc):
+			return SKIN_PALETTE[abs(id.hash()) % SKIN_PALETTE.size()]
+	return skin_color
 
 func has_penis() -> bool:
 	return sex_anatomy == "male" or sex_anatomy == "futa"
@@ -212,6 +247,17 @@ static func generate_npc(seed_val: int, furries_on: bool = false, npc_role: Stri
 
 	p.hair_color = HAIR_PALETTE[rng.randi() % HAIR_PALETTE.size()]
 	p.outfit_color = OUTFIT_PALETTE[rng.randi() % OUTFIT_PALETTE.size()]
+	p.top_color = p.outfit_color
+	p.bottom_color = OUTFIT_PALETTE[(rng.randi() + 2) % OUTFIT_PALETTE.size()].darkened(0.15)
+	p.underwear_color = Color(0.22, 0.14, 0.20).lerp(p.accent_color, 0.25)
+	p.top_style = TOP_STYLES[rng.randi() % TOP_STYLES.size()]
+	p.bottom_style = BOTTOM_STYLES[rng.randi() % BOTTOM_STYLES.size()]
+	p.underwear_style = UNDERWEAR_STYLES[rng.randi() % 3]
+	p.boots_style = BOOTS_STYLES[rng.randi() % BOOTS_STYLES.size()]
+	p.hair_style = HAIR_STYLES[rng.randi() % HAIR_STYLES.size()]
+	p.perkiness = snappedf(rng.randf_range(0.35, 0.92), 0.02)
+	p.nipple_style = NIPPLE_STYLES[rng.randi() % NIPPLE_STYLES.size()]
+	p.nipple_size = snappedf(rng.randf_range(0.32, 0.85), 0.02)
 	p.accent_color = Color(0.86, 0.34, 0.28) if npc_role == "raider_seducer" else Color(0.36, 0.74, 0.68)
 	p.ensure_anatomy_consistency()
 	return p
@@ -235,6 +281,17 @@ func to_dict() -> Dictionary:
 		"cock_girth_in": cock_girth_in,
 		"ball_size": ball_size,
 		"cock_style": cock_style,
+		"perkiness": perkiness,
+		"nipple_style": nipple_style,
+		"nipple_size": nipple_size,
+		"hair_style": hair_style,
+		"top_style": top_style,
+		"bottom_style": bottom_style,
+		"underwear_style": underwear_style,
+		"boots_style": boots_style,
+		"top_color": top_color.to_html(false),
+		"bottom_color": bottom_color.to_html(false),
+		"underwear_color": underwear_color.to_html(false),
 		"skin_color": skin_color.to_html(false),
 		"hair_color": hair_color.to_html(false),
 		"outfit_color": outfit_color.to_html(false),
@@ -264,6 +321,17 @@ static func from_dict(d: Dictionary) -> BodyProfile:
 	p.cock_girth_in = float(d.get("cock_girth_in", 0.0))
 	p.ball_size = float(d.get("ball_size", 0.0))
 	p.cock_style = str(d.get("cock_style", "human"))
+	p.perkiness = float(d.get("perkiness", 0.62))
+	p.nipple_style = str(d.get("nipple_style", "normal"))
+	p.nipple_size = float(d.get("nipple_size", 0.50))
+	p.hair_style = str(d.get("hair_style", "long"))
+	p.top_style = str(d.get("top_style", "jacket"))
+	p.bottom_style = str(d.get("bottom_style", "cargo_pants"))
+	p.underwear_style = str(d.get("underwear_style", "bra_briefs"))
+	p.boots_style = str(d.get("boots_style", "combat_boots"))
+	p.top_color = Color.html(str(d.get("top_color", p.outfit_color.to_html(false))))
+	p.bottom_color = Color.html(str(d.get("bottom_color", "2e3545")))
+	p.underwear_color = Color.html(str(d.get("underwear_color", "2e2433")))
 	p.skin_color = Color.html(str(d.get("skin_color", "e3b594")))
 	p.hair_color = Color.html(str(d.get("hair_color", "38261c")))
 	p.outfit_color = Color.html(str(d.get("outfit_color", "3d4d42")))

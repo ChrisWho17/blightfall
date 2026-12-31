@@ -20,6 +20,10 @@ func _build_sounds() -> void:
 	_streams["hit"] = _make_noise_burst(0.07, 140.0, 0.5)
 	_streams["pickup"] = _make_tone(0.16, 440.0, 880.0, 0.35)
 	_streams["ui"] = _make_tone(0.05, 620.0, 680.0, 0.25)
+	_streams["breath_soft"] = _make_noise_burst(0.18, 220.0, 0.22)
+	_streams["breath_intense"] = _make_tone(0.24, 340.0, 480.0, 0.30)
+	_streams["wet_pulse"] = _make_noise_burst(0.08, 170.0, 0.26)
+	_streams["climax_pulse"] = _make_tone(0.32, 420.0, 290.0, 0.38)
 
 func play(sound_name: String) -> void:
 	if not Settings.audio_enabled or not _streams.has(sound_name):

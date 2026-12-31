@@ -15,6 +15,7 @@ var knockdown_overlay: KnockdownOverlay
 var endgame_overlay: EndgameOverlay
 var safehouse_menu: SafehouseMenu
 var journal_overlay: JournalOverlay
+var cnc_negotiation_overlay: CncNegotiationOverlay
 
 var _hp_bar: ProgressBar
 var _stamina_bar: ProgressBar
@@ -39,6 +40,8 @@ func _build_tree() -> void:
 	world_level.visible = false
 	world_level.seducer_proposition.connect(_on_seducer_proposition)
 	world_level.auto_accept_scene.connect(_on_auto_accept_scene)
+	world_level.cnc_ambush_triggered.connect(_on_cnc_ambush_triggered)
+	world_level.cnc_threat_autostop.connect(_on_cnc_threat_autostop)
 	world_level.safehouse_reached.connect(_on_safehouse_reached)
 	world_level.knockdown_triggered.connect(_on_knockdown_triggered)
 	world_level.evac_reached.connect(_on_evac_reached)
@@ -97,16 +100,13 @@ func _build_tree() -> void:
 	UIKit.fill_parent(seducer_prompt)
 
 	scene_overlay = ConsensualSceneOverlay.new()
-	scene_overlay.scene_tick_time.connect(func(hours: float):
-		world_level.advance_undead_during_scene(hours * 16.0)
-	)
-	scene_overlay.scene_ended.connect(_on_scene_ended)
+	scene_overlay.scene_closed.connect(_on_scene_ended)
 	add_child(scene_overlay)
 	UIKit.fill_parent(scene_overlay)
 
 	knockdown_overlay = KnockdownOverlay.new()
 	knockdown_overlay.restart_chosen.connect(_on_knockdown_restart)
-	knockdown_overlay.consequences_chosen.connect(_on_knockdown_consequences)
+	knockdown_overlay.accept_consequences_chosen.connect(_on_knockdown_consequences)
 	add_child(knockdown_overlay)
 	UIKit.fill_parent(knockdown_overlay)
 
@@ -118,8 +118,20 @@ func _build_tree() -> void:
 
 	safehouse_menu = SafehouseMenu.new()
 	safehouse_menu.closed.connect(_resume_world)
+	safehouse_menu.request_cnc_negotiation.connect(func(pid: String, pname: String) -> void:
+		cnc_negotiation_overlay.open_for_partner(pid, pname)
+	)
 	add_child(safehouse_menu)
 	UIKit.fill_parent(safehouse_menu)
+
+	cnc_negotiation_overlay = CncNegotiationOverlay.new()
+	cnc_negotiation_overlay.pact_saved.connect(func(pact: CncPact) -> void:
+		_show_banner("CNC pact negotiated with %s (Safeword: %s)." % [pact.partner_name, pact.safeword])
+		safehouse_menu.open()
+	)
+	cnc_negotiation_overlay.closed.connect(func() -> void: safehouse_menu.open())
+	add_child(cnc_negotiation_overlay)
+	UIKit.fill_parent(cnc_negotiation_overlay)
 
 	journal_overlay = JournalOverlay.new()
 	journal_overlay.closed.connect(func():
@@ -271,7 +283,7 @@ func _build_title_screen() -> void:
 	panel.add_child(v)
 
 	v.add_child(UIKit.make_label("BLIGHTFALL", 36, UIKit.ACCENT))
-	v.add_child(UIKit.make_label("v0.2.0 · Seamless Open-Map Survival Platformer Shooter", 15, UIKit.TEXT_MUTED))
+	v.add_child(UIKit.make_label("v0.3.0 · Seamless Open-Map Survival Platformer Shooter", 15, UIKit.TEXT_MUTED))
 
 	_continue_btn = UIKit.make_button("Continue Saved Run", UIKit.SAFE, Vector2(0, 48), 17)
 	_continue_btn.pressed.connect(func():
@@ -359,8 +371,8 @@ func _process(delta: float) -> void:
 		if _banner_timer <= 0.0:
 			_banner_lbl.text = ""
 	if _in_gameplay and Input.is_action_just_pressed("ui_cancel"):
-		if scene_overlay.active:
-			scene_overlay.stop_immediately()
+		if scene_overlay.visible:
+			scene_overlay.trigger_safeword_or_stop()
 		elif pause_menu.visible:
 			_resume_world()
 		elif not seducer_prompt.visible and not safehouse_menu.visible and not journal_overlay.visible and not knockdown_overlay.visible and not endgame_overlay.visible:
@@ -421,7 +433,8 @@ func _on_zone_changed(zone_name: String, subtitle: String) -> void:
 	_refresh_hud()
 
 func _on_knockdown_triggered() -> void:
-	knockdown_overlay.open()
+	# Live in-world knockdown — world camera stays live, no full-screen splash!
+	knockdown_overlay.show_knockdown(GameState.last_knockdown_source)
 
 func _on_knockdown_restart() -> void:
 	world_level.respawn_at_checkpoint()
@@ -445,8 +458,18 @@ func _on_auto_accept_scene(npc: LivingNpc) -> void:
 	_start_consensual_scene(npc)
 
 func _start_consensual_scene(npc: LivingNpc) -> void:
-	world_level.simulation_paused = true
-	scene_overlay.start_scene(npc)
+	hud_layer.visible = false
+	world_level.simulation_paused = false
+	scene_overlay.open_scene(npc, world_level, null)
+
+func _on_cnc_ambush_triggered(npc: LivingNpc, pact: CncPact) -> void:
+	hud_layer.visible = false
+	world_level.simulation_paused = false
+	scene_overlay.open_scene(npc, world_level, pact)
+
+func _on_cnc_threat_autostop(_npc: LivingNpc, reason: String) -> void:
+	if scene_overlay.visible:
+		scene_overlay.trigger_cnc_autostop(reason)
 
 func _on_seducer_declined(npc: LivingNpc) -> void:
 	npc.on_declined()
@@ -456,9 +479,8 @@ func _on_seducer_declined(npc: LivingNpc) -> void:
 		_show_banner("%s backed off." % npc.profile.display_name)
 	_resume_world()
 
-func _on_scene_ended(npc: LivingNpc, _climaxed: bool, outcome_text: String) -> void:
-	if npc != null:
-		npc.on_scene_finished()
+func _on_scene_ended(outcome_text: String) -> void:
+	hud_layer.visible = true
 	_show_banner(outcome_text)
 	_resume_world()
 

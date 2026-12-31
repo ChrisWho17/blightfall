@@ -1,62 +1,74 @@
 extends Control
 class_name KnockdownOverlay
 
-signal restart_chosen
-signal consequences_chosen
+# Compact in-world knockdown HUD bar — NO full-screen splash or opaque modal!
+# The live game world stays visible behind this bar with the player collapsed on the map.
+signal restart_chosen()
+signal accept_consequences_chosen()
 
-var _info_lbl: Label
+var is_fullscreen_modal: bool = false
+var _title: Label
+var _desc: Label
+var _btn_restart: Button
+var _btn_accept: Button
 
 func _ready() -> void:
-	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	visible = false
-	_build_ui()
 
-func _build_ui() -> void:
-	var dim := ColorRect.new()
-	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	dim.color = Color(0.06, 0.02, 0.03, 0.78)
-	add_child(dim)
+	# Compact floating bottom-center HUD bar (not a full-screen panel!)
+	var bar := PanelContainer.new()
+	bar.name = "InWorldKnockdownBar"
+	bar.anchor_left = 0.24
+	bar.anchor_right = 0.76
+	bar.anchor_top = 0.74
+	bar.anchor_bottom = 0.96
+	bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	UIKit.style_panel(bar, Color(0.08, 0.06, 0.07, 0.88), Color(0.88, 0.30, 0.30))
+	add_child(bar)
 
-	var c := CenterContainer.new()
-	c.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(c)
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 6)
+	bar.add_child(vbox)
 
-	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(640, 340)
-	UIKit.style_panel(panel, UIKit.PANEL_BG, UIKit.DANGER, 14)
-	c.add_child(panel)
+	_title = UIKit.make_label("KNOCKED DOWN", 20, Color(0.98, 0.42, 0.40))
+	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_title)
 
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 14)
-	panel.add_child(v)
+	_desc = UIKit.make_label("", 13, Color(0.90, 0.88, 0.86))
+	_desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(_desc)
 
-	v.add_child(UIKit.make_label("KNOCKED DOWN!", 28, UIKit.DANGER))
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 12)
+	vbox.add_child(row)
 
-	_info_lbl = UIKit.make_label("Your health hit zero. Choose how to continue:\n\n• Restart: Respawn at your last safehouse checkpoint with full HP.\n• Accept Consequences: Wake up with a non-sexual survival setback (lose loot/ammo with an Injured debuff, or wake up in the Oakridge raider holding pen and escape to reclaim your gear stash).\n\nDefeat never triggers a sexual scene or pregnancy.", 15, UIKit.TEXT_MAIN)
-	_info_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	v.add_child(_info_lbl)
-
-	var sp := Control.new()
-	sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	v.add_child(sp)
-
-	var btns := HBoxContainer.new()
-	btns.add_theme_constant_override("separation", 16)
-	v.add_child(btns)
-
-	var restart_btn := UIKit.make_button("Restart at Checkpoint", UIKit.SAFE, Vector2(260, 52), 16)
-	restart_btn.pressed.connect(func():
+	_btn_restart = UIKit.make_button("Restart at Checkpoint", Color(0.18, 0.46, 0.30), Vector2(110, 40), 14)
+	_btn_restart.pressed.connect(func() -> void:
+		AudioSynth.play("ui_click")
 		visible = false
 		restart_chosen.emit()
 	)
-	btns.add_child(restart_btn)
+	row.add_child(_btn_restart)
 
-	var cons_btn := UIKit.make_button("Accept Consequences", Color(0.68, 0.36, 0.18), Vector2(260, 52), 16)
-	cons_btn.pressed.connect(func():
+	_btn_accept = UIKit.make_button("Accept Consequences (Non-Sexual)", Color(0.56, 0.26, 0.20), Vector2(110, 40), 14)
+	_btn_accept.pressed.connect(func() -> void:
+		AudioSynth.play("ui_click")
 		visible = false
-		consequences_chosen.emit()
+		accept_consequences_chosen.emit()
 	)
-	btns.add_child(cons_btn)
+	row.add_child(_btn_accept)
 
-func open() -> void:
+func show_knockdown(source: String) -> void:
+	if source == "raider":
+		_title.text = "DOWNED BY RAIDERS"
+		_desc.text = "Restart at your last checkpoint, or accept non-sexual capture in the Oakridge raider holding pen (escape to recover gear)."
+		_btn_accept.text = "Accept Capture (Non-Sexual)"
+	else:
+		_title.text = "OVERWHELMED BY UNDEAD"
+		_desc.text = "Restart at your last checkpoint, or wake up injured at the nearest safehouse with minor ammo/loot loss (strictly non-sexual)."
+		_btn_accept.text = "Accept Injury (Non-Sexual)"
 	visible = true

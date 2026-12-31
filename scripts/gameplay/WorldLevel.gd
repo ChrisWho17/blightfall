@@ -3,6 +3,8 @@ class_name WorldLevel
 
 signal seducer_proposition(npc: LivingNpc)
 signal auto_accept_scene(npc: LivingNpc)
+signal cnc_ambush_triggered(npc: LivingNpc, pact: CncPact)
+signal cnc_threat_autostop(npc: LivingNpc, reason: String)
 signal safehouse_reached
 signal evac_reached
 signal knockdown_triggered
@@ -21,6 +23,8 @@ var particles: Array[Dictionary] = []
 
 var camera_pos: Vector2 = Vector2.ZERO
 var camera_shake: float = 0.0
+var camera_zoom: float = 1.0
+var inworld_scene: Dictionary = {} # Live in-world consensual/CNC scene render state (no modal panel!)
 var simulation_paused: bool = false
 var night_wave_timer: float = 12.0
 var day_time_rate: float = 0.16
@@ -72,7 +76,34 @@ func load_level(_idx: int = 0, use_saved_pos: bool = false) -> void:
 	queue_redraw()
 
 func _physics_process(delta: float) -> void:
-	if simulation_paused or level_data.is_empty():
+	if level_data.is_empty():
+		return
+	if not inworld_scene.is_empty():
+		# Smooth camera zoom directly onto the in-world scene while keeping background live
+		var target_z: float = 1.72 + float(inworld_scene.get("intensity_pulse", 0.0)) * 0.12
+		camera_zoom = lerpf(camera_zoom, target_z, minf(1.0, delta * 5.0))
+		var anchor: Vector2 = inworld_scene.get("anchor", player.pos)
+		var vp := get_viewport_rect().size
+		if vp.x <= 0.0:
+			vp = Vector2(1280, 720)
+		var target_cam := anchor - Vector2(vp.x * 0.5 / camera_zoom, vp.y * 0.60 / camera_zoom)
+		camera_pos = camera_pos.lerp(target_cam, minf(1.0, delta * 6.0))
+		# Check undead/raider threat proximity for CNC auto-stop!
+		if bool(inworld_scene.get("is_cnc", false)):
+			var threat_dir := _nearest_threat_dir(anchor, 280.0)
+			if threat_dir != 0.0:
+				var npc_ref: LivingNpc = inworld_scene.get("npc", null)
+				if npc_ref != null:
+					npc_ref.on_cnc_threat_defend(threat_dir)
+				cnc_threat_autostop.emit(npc_ref, "Undead/raider nearby — partner broke off to fight alongside you!")
+		queue_redraw()
+		return
+	camera_zoom = lerpf(camera_zoom, 1.0, minf(1.0, delta * 7.0))
+	if player.knockdown_pending:
+		# Live world camera gently focuses on collapsed player (no full-screen splash!)
+		queue_redraw()
+		return
+	if simulation_paused:
 		return
 	step_world(delta)
 	queue_redraw()
@@ -160,10 +191,15 @@ func step_world(dt: float, override_input: Dictionary = {}) -> void:
 			continue
 		if absf(npc.pos.x - cam_center_x) > ACTIVE_SIM_RADIUS:
 			continue
-		var nev := npc.step(dt, player, solids)
+		var threat_near := _nearest_threat_dir(npc.pos, 300.0) != 0.0
+		var nev := npc.step(dt, player, solids, threat_near)
 		for shot in nev["shots"]:
 			bullets.append(shot)
-		if bool(nev["trigger_proposition"]):
+		if bool(nev.get("trigger_cnc_ambush", false)):
+			var pact := GameState.get_cnc_pact(npc.profile.id)
+			if Settings.cnc_ambush_enabled and pact != null and pact.is_valid_and_active():
+				cnc_ambush_triggered.emit(npc, pact)
+		elif bool(nev["trigger_proposition"]):
 			if Settings.auto_accept_seducers:
 				auto_accept_scene.emit(npc)
 			else:
@@ -409,7 +445,7 @@ func _draw() -> void:
 			draw_rect(Rect2(bx + 22.0, vp.y - bh - 90.0, 14.0, 18.0), w_col)
 			draw_rect(Rect2(bx + 54.0, vp.y - bh - 62.0, 14.0, 18.0), w_col)
 
-	draw_set_transform(-cam, 0.0, Vector2.ONE)
+	draw_set_transform(-cam * camera_zoom, 0.0, Vector2(camera_zoom, camera_zoom))
 
 	# Zone boundary landmark arches (visual transition cues, zero loading screens!)
 	for z_b in [3600.0, 7200.0, 10800.0]:
@@ -504,8 +540,11 @@ func _draw() -> void:
 		draw_rect(Rect2(cp.x - 16, cp.y - 26, 32, 26), col)
 		draw_rect(Rect2(cp.x - 16, cp.y - 26, 32, 26), Color(0.95, 0.92, 0.84, 0.75), false, 1.8)
 
+	var scene_npc: LivingNpc = inworld_scene.get("npc", null) if not inworld_scene.is_empty() else null
 	# Living 21+ NPCs (culled, with jiggle!)
 	for npc in living_npcs:
+		if npc == scene_npc:
+			continue
 		if npc.state == "DEFEATED" or npc.pos.x < view_min_x or npc.pos.x > view_max_x:
 			continue
 		var w := "pistol" if npc.state == "HOSTILE_COMBAT" else ""
@@ -519,23 +558,44 @@ func _draw() -> void:
 			continue
 		BodyDrawer.draw_undead(self, u.pos, u.facing, u.kind, u.anim_time, u.hp / u.max_hp, u.flash_timer, u.lunge_timer, u.stagger_timer)
 
-	# Player (with squash & stretch, reload tilt, and live jiggle!)
-	BodyDrawer.draw_platformer_body(
-		self,
-		player.pos,
-		player.facing,
-		GameState.player_profile,
-		player.anim_state,
-		player.anim_time,
-		GameState.active_weapon,
-		player.recoil,
-		player.muzzle_flash,
-		player.grabbed_by != null,
-		player.squash_x,
-		player.squash_y,
-		player.reload_progress(),
-		player.jiggle
-	)
+	if not inworld_scene.is_empty() and scene_npc != null:
+		# Render consensual / CNC animated scene RIGHT IN THE GAME WORLD at actual world position!
+		var anchor: Vector2 = inworld_scene.get("anchor", player.pos)
+		inworld_scene["contact_pt"] = BodyDrawer.draw_inworld_scene(
+			self,
+			anchor,
+			GameState.player_profile,
+			scene_npc.profile,
+			str(inworld_scene.get("giver_role", "player")),
+			str(inworld_scene.get("position_id", "missionary")),
+			float(inworld_scene.get("phase", 0.0)),
+			float(inworld_scene.get("depth", 0.75)),
+			float(inworld_scene.get("arousal", 0.25)),
+			bool(inworld_scene.get("is_climax", false)),
+			int(inworld_scene.get("undress_stage", 3)),
+			inworld_scene.get("p_jiggle", player.jiggle),
+			inworld_scene.get("n_jiggle", scene_npc.jiggle),
+			inworld_scene.get("fluid", null)
+		)
+	else:
+		# Player (with squash & stretch, reload tilt, live jiggle, and in-world collapsed knockdown pose)
+		BodyDrawer.draw_platformer_body(
+			self,
+			player.pos,
+			player.facing,
+			GameState.player_profile,
+			player.anim_state,
+			player.anim_time,
+			GameState.active_weapon,
+			player.recoil,
+			player.muzzle_flash,
+			player.grabbed_by != null,
+			player.squash_x,
+			player.squash_y,
+			player.reload_progress(),
+			player.jiggle,
+			player.knockdown_pending
+		)
 
 	if player.grabbed_by != null:
 		var bar_pos := Vector2(player.pos.x - 36, player.pos.y - 96)
@@ -552,6 +612,17 @@ func _draw() -> void:
 		draw_circle(pt["pos"], float(pt["size"]), pt["color"])
 
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	if player.knockdown_pending:
+		draw_rect(Rect2(Vector2.ZERO, vp), Color(0.14, 0.02, 0.03, 0.30))
+
+func _nearest_threat_dir(origin: Vector2, radius: float) -> float:
+	for u in undead_list:
+		if u.state != "DEAD" and absf(u.pos.x - origin.x) <= radius and absf(u.pos.y - origin.y) <= 130.0:
+			return 1.0 if u.pos.x >= origin.x else -1.0
+	for n in living_npcs:
+		if n.state == "HOSTILE_COMBAT" and absf(n.pos.x - origin.x) <= radius:
+			return 1.0 if n.pos.x >= origin.x else -1.0
+	return 0.0
 
 func _night_blend() -> float:
 	var h := GameState.time_of_day

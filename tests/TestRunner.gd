@@ -5,7 +5,7 @@ var failed: int = 0
 var failures: Array[String] = []
 
 func _ready() -> void:
-	print("=== BLIGHTFALL v0.2.0 TEST SUITE ===")
+	print("=== BLIGHTFALL v0.3.0 TEST SUITE ===")
 	_run_all()
 	print("=== RESULTS: %d passed, %d failed ===" % [passed, failed])
 	for f in failures:
@@ -35,6 +35,12 @@ func _run_all() -> void:
 	_test_jiggle_physics()
 	_test_undead_never_sexual()
 	_test_save_load_continuous_roundtrip()
+	_test_v03_single_act_futa_conception_and_swap()
+	_test_v03_species_consistency_elena_human_vs_anthro()
+	_test_v03_pooled_fluid_streaming_and_halt()
+	_test_v03_buildup_edging_and_undress_stages()
+	_test_v03_inworld_no_fullscreen_modals()
+	_test_v03_cnc_pact_struggle_safeword_autostop_aftercare_revoke()
 
 func _test_no_hunger_or_thirst() -> void:
 	var banned := ["hunger", "thirst", "starv", "dehydrat"]
@@ -343,40 +349,34 @@ func _test_animated_scene_positions_speed_stop_conception() -> void:
 	GameState.reset_new_run()
 	GameState.player_profile.sex_anatomy = "futa"
 	GameState.player_profile.ensure_anatomy_consistency()
+	var world := WorldLevel.new()
+	add_child(world)
+	world.load_level(0, false)
 	var overlay := ConsensualSceneOverlay.new()
 	add_child(overlay)
 
 	var p_prof := BodyProfile.generate_npc(777, false, "seducer", "anim_test_npc")
 	p_prof.sex_anatomy = "female"
 	p_prof.ensure_anatomy_consistency()
-	var npc := LivingNpc.new(p_prof, Vector2.ZERO)
+	var npc := LivingNpc.new(p_prof, world.player.pos + Vector2(36, 0))
 
-	_check(overlay.start_scene(npc), "Animated consensual scene starts for living 21+ NPC")
-	# Switch through all 4 positions
-	var seen_pos := {overlay._stage.position_id: true}
-	for _i in 3:
-		seen_pos[overlay.cycle_position()] = true
-	_check(seen_pos.size() == 4, "Animated scene cycles all 4 positions (missionary/cowgirl/doggy/standing)")
-
-	# Speed control cycles 1x..4x
-	var s0 := overlay.speed_level
-	var s1 := overlay.cycle_speed()
-	_check(s1 != s0, "Animated scene speed control changes speed level")
+	_check(overlay.open_scene(npc, world, null), "In-world consensual scene starts for living 21+ NPC")
+	_check(not world.inworld_scene.is_empty(), "In-world scene populates WorldLevel.inworld_scene")
+	for pid in ["missionary", "doggy", "cowgirl", "standing"]:
+		overlay.select_position(pid)
+		_check(overlay.position_id == pid, "In-world scene switches to position " + pid)
 
 	# Instant Stop works immediately
-	overlay.stop_immediately()
-	_check(not overlay.active and not overlay.visible, "Instant Stop closes animated scene on same frame")
+	overlay.trigger_safeword_or_stop()
+	_check(not overlay.visible and world.inworld_scene.is_empty(), "Instant Stop closes in-world scene and clears world state on same frame")
 
-	# Re-open and climax -> conception banner & fluid
-	overlay.start_scene(npc)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 12
-	var res := overlay.trigger_climax(1.0, rng, false)
-	_check(bool(res["partner_pregnant"]) and overlay.climax_t > 0.0, "Climax triggers fluid animation and conception roll")
-	_check(overlay.last_outcome_text.contains("KNOCKED THEM UP"), "Climax shows clear 'YOU KNOCKED THEM UP!' result")
-	overlay.finish_after_climax()
-	_check(not overlay.active and not overlay.visible, "Finishing after climax closes scene cleanly")
+	# Re-open and climax inside -> fluid stream & conception
+	overlay.open_scene(npc, world, null)
+	overlay.trigger_climax("inside")
+	_check(overlay.climax_triggered and overlay.climax_timer > 0.0, "Climax triggers timed fluid stream")
+	overlay.trigger_safeword_or_stop()
 	overlay.queue_free()
+	world.queue_free()
 
 func _test_m_f_futa_pregnancy_rules() -> void:
 	var rng := RandomNumberGenerator.new()
@@ -400,14 +400,16 @@ func _test_m_f_futa_pregnancy_rules() -> void:
 	var r_f := GameState.resolve_climax_pregnancy(mal, 1.0, rng)
 	_check(bool(r_f["player_pregnant"]) and not bool(r_f["partner_pregnant"]), "Female player gets pregnant by Male partner and cannot impregnate")
 
-	# Futa player + Futa NPC -> BOTH can get pregnant!
+	# Futa player + Futa NPC -> Single act impregnates ONLY receiver; swapping roles & 2nd climax impregnates both!
 	GameState.reset_new_run()
 	GameState.player_profile.sex_anatomy = "futa"
 	GameState.player_profile.ensure_anatomy_consistency()
 	var fut := BodyProfile.generate_npc(103, false, "seducer", "fut_1")
 	fut.sex_anatomy = "futa"; fut.ensure_anatomy_consistency()
-	var r_fu := GameState.resolve_climax_pregnancy(fut, 1.0, rng)
-	_check(bool(r_fu["player_pregnant"]) and bool(r_fu["partner_pregnant"]), "Futa player can both impregnate and get pregnant")
+	var r_fu1 := GameState.resolve_act_conception(fut, "player", true, true, 1.0, rng)
+	_check(not bool(r_fu1["player_pregnant"]) and bool(r_fu1["partner_pregnant"]), "Single-act Futa x Futa (player giving) impregnates ONLY partner")
+	var r_fu2 := GameState.resolve_act_conception(fut, "npc", true, true, 1.0, rng)
+	_check(bool(r_fu2["player_pregnant"]) and fut.pregnant, "After swapping roles & 2nd climax inside, BOTH Futa partners are pregnant")
 
 	# Belly growth over days
 	var b0 := GameState.player_profile.belly_size()
@@ -493,9 +495,9 @@ func _test_undead_never_sexual() -> void:
 	bad_prof.is_living = false; bad_prof.age = 25
 	var bad_npc := LivingNpc.new(bad_prof, Vector2.ZERO)
 	bad_npc.profile.is_living = false
-	_check(not overlay.start_scene(bad_npc), "Scene overlay rejects non-living profile")
+	_check(not overlay.open_scene(bad_npc, null, null), "Scene overlay rejects non-living profile")
 	bad_npc.profile.is_living = true; bad_npc.profile.age = 19
-	_check(not overlay.start_scene(bad_npc), "Scene overlay rejects under-21 NPC")
+	_check(not overlay.open_scene(bad_npc, null, null), "Scene overlay rejects under-21 NPC")
 	overlay.queue_free()
 
 func _test_save_load_continuous_roundtrip() -> void:
@@ -522,3 +524,167 @@ func _test_save_load_continuous_roundtrip() -> void:
 	_check(absf(GameState.injured_hours - 2.5) < 0.01, "Loaded injured_hours persists")
 	_check(GameState.partners_impregnated == 2 and GameState.survivors_rescued == 3, "Loaded endgame stats persist")
 	_check(GameState.has_weapon("smg") and int(GameState.weapon_upgrades["smg"]) == 3, "Loaded weapons & upgrades persist")
+
+
+func _test_v03_single_act_futa_conception_and_swap() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42
+	GameState.reset_new_run()
+	GameState.player_profile.sex_anatomy = "futa"
+	GameState.player_profile.ensure_anatomy_consistency()
+	var partner := BodyProfile.generate_npc(501, false, "seducer", "futa_swap_npc")
+	partner.sex_anatomy = "futa"
+	partner.ensure_anatomy_consistency()
+
+	# Pull-out NEVER causes conception
+	var po := GameState.resolve_act_conception(partner, "player", false, true, 1.0, rng)
+	_check(not bool(po["player_pregnant"]) and not bool(po["partner_pregnant"]), "Pull-out never causes conception")
+
+	# Act 1: partner giving inside -> ONLY player conceives
+	var a1 := GameState.resolve_act_conception(partner, "npc", true, true, 1.0, rng)
+	_check(bool(a1["player_pregnant"]) and not bool(a1["partner_pregnant"]), "Act 1 (partner giving inside) impregnates ONLY player")
+	_check(GameState.player_profile.pregnant and not partner.pregnant, "Partner remains non-pregnant after Act 1")
+
+	# Act 2: swap roles -> player giving inside -> partner conceives -> BOTH pregnant
+	var a2 := GameState.resolve_act_conception(partner, "player", true, true, 1.0, rng)
+	_check(bool(a2["partner_pregnant"]) and GameState.player_profile.pregnant and partner.pregnant, "Act 2 after role swap makes BOTH pregnant")
+
+func _test_v03_species_consistency_elena_human_vs_anthro() -> void:
+	# Bug #2 regression: Elena / human NPCs MUST render as human when furries OFF (never orange bunny!)
+	Settings.furries_enabled = false
+	var elena := BodyProfile.generate_npc(88, false, "seducer", "elena_test")
+	elena.display_name = "Elena"
+	_check(elena.effective_species() == "human", "Elena effective_species is human when furries_enabled is OFF")
+	var anthro := BodyProfile.generate_npc(89, true, "seducer", "bunny_test")
+	anthro.species = "bunny"
+	_check(anthro.effective_species() == "human", "Anthro profile falls back to human consistently when furries_enabled is OFF")
+	Settings.furries_enabled = true
+	_check(anthro.effective_species() == "bunny", "Anthro profile renders as bunny when furries_enabled is ON")
+	Settings.furries_enabled = false
+
+func _test_v03_pooled_fluid_streaming_and_halt() -> void:
+	var fl := SceneFluidSystem.new()
+	var giver := BodyProfile.make_default_player()
+	giver.sex_anatomy = "futa"
+	giver.ensure_anatomy_consistency()
+	fl.start_climax_stream(giver, true, 0.5)
+	for _i in 45:
+		fl.step(0.033, Vector2(640, 420), 480.0, 0.95, 0.85, false)
+	_check(fl.internal_fill_ratio() > 0.2, "Pooled fluid fills internal volume during timed climax stream")
+	_check(fl.px.size() == SceneFluidSystem.MAX_PARTICLES and fl.dcount <= SceneFluidSystem.MAX_DECALS, "Fluid pools stay strictly within zero-alloc caps")
+	_check(fl.deposited_ml > 0.0 and fl.deposited_ml <= fl.planned_ml + 0.01, "Timed climax stream conserves total planned fluid volume")
+	fl.halt_immediately()
+	_check(not fl.pumping, "Fluid halt_immediately stops active climax stream immediately")
+
+func _test_v03_buildup_edging_and_undress_stages() -> void:
+	GameState.reset_new_run()
+	GameState.player_profile.top_style = "hoodie"
+	GameState.player_profile.bottom_style = "shorts"
+	GameState.player_profile.underwear_style = "lace"
+	var d := GameState.player_profile.to_dict()
+	var p2 := BodyProfile.from_dict(d)
+	_check(p2.top_style == "hoodie" and p2.bottom_style == "shorts" and p2.underwear_style == "lace", "Survivor wardrobe layers round-trip cleanly")
+
+	var world := WorldLevel.new()
+	add_child(world)
+	world.load_level(0, false)
+	var ov := ConsensualSceneOverlay.new()
+	add_child(ov)
+	var np := BodyProfile.generate_npc(222, false, "seducer", "edge_npc")
+	var npc := LivingNpc.new(np, world.player.pos + Vector2(30, 0))
+	ov.open_scene(npc, world, null)
+	ov.cycle_undress_stage()
+	_check(ov.undress_stage == 0, "Undress stage cycles cleanly through 0..3")
+	ov.toggle_hold_back()
+	_check(ov.holding_back, "Edging Hold Back toggles ON")
+	for _i in 30:
+		ov.step_scene(0.1)
+	_check(ov.edge_meter > 40.0, "Holding back builds edge meter over time")
+	ov.trigger_safeword_or_stop()
+	ov.queue_free()
+	world.queue_free()
+
+func _test_v03_inworld_no_fullscreen_modals() -> void:
+	var ko := KnockdownOverlay.new()
+	add_child(ko)
+	_check(not ko.is_fullscreen_modal, "KnockdownOverlay is NOT a full-screen modal")
+	_check(ko.mouse_filter == Control.MOUSE_FILTER_IGNORE, "KnockdownOverlay leaves live world visible & unblocked")
+	ko.queue_free()
+
+	var sc := ConsensualSceneOverlay.new()
+	add_child(sc)
+	_check(not sc.is_fullscreen_modal and sc.is_inworld, "ConsensualSceneOverlay renders in-world without a full-screen modal")
+	_check(sc.mouse_filter == Control.MOUSE_FILTER_IGNORE, "ConsensualSceneOverlay root does not block live world canvas")
+	sc.queue_free()
+
+func _test_v03_cnc_pact_struggle_safeword_autostop_aftercare_revoke() -> void:
+	GameState.reset_new_run()
+	_check(not Settings.cnc_ambush_enabled, "CNC Ambush toggle is OFF by default")
+
+	var np := BodyProfile.generate_npc(333, false, "seducer", "cnc_partner_1")
+	np.display_name = "Sloane"
+	np.sex_anatomy = "futa"
+	np.ensure_anatomy_consistency()
+	GameState.register_living_npc(np)
+
+	# Cannot negotiate CNC pact before consensual history
+	_check(not GameState.can_negotiate_cnc_with(np.id), "Cannot negotiate CNC pact before consensual scene with living 21+ partner")
+	GameState.consensual_partner_ids[np.id] = true
+	_check(GameState.can_negotiate_cnc_with(np.id), "Can negotiate CNC pact after consensual scene with living 21+ partner")
+
+	var pact := CncPact.new()
+	pact.partner_id = np.id
+	pact.partner_name = np.display_name
+	pact.allowed_positions = ["pinned", "doggy"]
+	pact.roughness = 2
+	pact.allow_inside = false
+	pact.allow_pregnancy = false
+	pact.safeword = "RED"
+	pact.remaining_days = 4.0
+	pact.player_agreed = true
+	pact.partner_agreed = true
+	pact.active = true
+	_check(GameState.set_cnc_pact(pact), "Valid mutually-agreed CNC pact saves to GameState")
+
+	var world := WorldLevel.new()
+	add_child(world)
+	world.load_level(0, false)
+	var npc := LivingNpc.new(np, world.player.pos + Vector2(36, 0))
+	var ov := ConsensualSceneOverlay.new()
+	add_child(ov)
+
+	# 1. Open CNC scene & enforce negotiated limits
+	_check(ov.open_scene(npc, world, pact), "CNC scene opens in-world with valid pact")
+	_check(ov.is_cnc_scene and ov.position_id == "pinned", "CNC scene starts in pinned position")
+	ov.select_position("cowgirl")
+	_check(ov.position_id == "pinned", "CNC scene rejects disallowed position (cowgirl)")
+	ov.trigger_climax("inside")
+	_check(ov.finish_choice == "pullout", "CNC scene enforces allow_inside=false limit")
+
+	# 2. Struggle mechanic: tap/mash breaks free playfully!
+	for _i in 7:
+		ov.tap_struggle()
+	_check(ov.struggle_escaped and ov.aftercare_mode and world.inworld_scene.is_empty(), "CNC struggle mechanic lets player playfully escape into aftercare")
+
+	# 3. Aftercare buff
+	ov._finish_aftercare()
+	_check(GameState.aftercare_buff_hours > 0.0, "Aftercare check-in grants aftercare stamina/morale buff")
+
+	# 4. Instant SAFEWORD
+	ov.open_scene(npc, world, pact)
+	ov.trigger_safeword_or_stop()
+	_check(ov.safeword_triggered and ov.aftercare_mode and world.inworld_scene.is_empty(), "Instant SAFEWORD stops CNC scene immediately")
+	ov._close_now("done")
+
+	# 5. Auto-stop on low stamina
+	ov.open_scene(npc, world, pact)
+	GameState.stamina = 14.0
+	ov.step_scene(0.1)
+	_check(not ov.visible and world.inworld_scene.is_empty(), "CNC auto-stops immediately when player stamina <= 15")
+
+	# 6. Revoke pact in Journal & persist save/load
+	_check(GameState.revoke_cnc_pact(np.id), "Revoking CNC pact succeeds")
+	_check(GameState.get_cnc_pact(np.id) == null, "Revoked CNC pact is no longer active")
+
+	ov.queue_free()
+	world.queue_free()

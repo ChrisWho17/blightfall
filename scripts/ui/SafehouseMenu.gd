@@ -2,10 +2,12 @@ extends Control
 class_name SafehouseMenu
 
 signal closed
+signal request_cnc_negotiation(partner_id: String, partner_name: String)
 
 var _info_lbl: Label
 var _upgrade_box: VBoxContainer
 var _notice_lbl: Label
+var _cnc_row: HBoxContainer
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -76,6 +78,36 @@ func _build_ui() -> void:
 	)
 	craft_row.add_child(rest_btn)
 
+	var ward_row := HBoxContainer.new()
+	ward_row.add_theme_constant_override("separation", 8)
+	v.add_child(ward_row)
+	ward_row.add_child(UIKit.make_label("Wardrobe:", 14, UIKit.ACCENT))
+	var top_b := UIKit.make_button("Cycle Top", Color(0.28, 0.28, 0.36), Vector2(115, 36), 13)
+	top_b.pressed.connect(func() -> void:
+		var idx := BodyProfile.TOP_STYLES.find(GameState.player_profile.top_style)
+		GameState.player_profile.top_style = BodyProfile.TOP_STYLES[(idx + 1) % BodyProfile.TOP_STYLES.size()]
+		_notice_lbl.text = "Top changed to: " + GameState.player_profile.top_style
+	)
+	ward_row.add_child(top_b)
+	var bot_b := UIKit.make_button("Cycle Bottoms", Color(0.28, 0.28, 0.36), Vector2(130, 36), 13)
+	bot_b.pressed.connect(func() -> void:
+		var idx := BodyProfile.BOTTOM_STYLES.find(GameState.player_profile.bottom_style)
+		GameState.player_profile.bottom_style = BodyProfile.BOTTOM_STYLES[(idx + 1) % BodyProfile.BOTTOM_STYLES.size()]
+		_notice_lbl.text = "Bottoms changed to: " + GameState.player_profile.bottom_style
+	)
+	ward_row.add_child(bot_b)
+	var und_b := UIKit.make_button("Cycle Underwear", Color(0.32, 0.24, 0.36), Vector2(140, 36), 13)
+	und_b.pressed.connect(func() -> void:
+		var idx := BodyProfile.UNDERWEAR_STYLES.find(GameState.player_profile.underwear_style)
+		GameState.player_profile.underwear_style = BodyProfile.UNDERWEAR_STYLES[(idx + 1) % BodyProfile.UNDERWEAR_STYLES.size()]
+		_notice_lbl.text = "Underwear changed to: " + GameState.player_profile.underwear_style
+	)
+	ward_row.add_child(und_b)
+
+	_cnc_row = HBoxContainer.new()
+	_cnc_row.add_theme_constant_override("separation", 8)
+	v.add_child(_cnc_row)
+
 	_notice_lbl = UIKit.make_label("", 14, UIKit.ACCENT)
 	v.add_child(_notice_lbl)
 
@@ -108,6 +140,24 @@ func open() -> void:
 
 func _refresh() -> void:
 	_info_lbl.text = "Scrap: %d · Medkits: %d · HP: %d/%d · %s" % [GameState.scrap, GameState.medkits, int(GameState.hp), int(GameState.max_hp), GameState.format_clock()]
+	for c in _cnc_row.get_children():
+		c.queue_free()
+	_cnc_row.add_child(UIKit.make_label("CNC Pact:", 14, Color(0.96, 0.56, 0.68)))
+	if GameState.consensual_partner_ids.is_empty():
+		_cnc_row.add_child(UIKit.make_label("Complete a consensual scene with a living 21+ partner first.", 13, UIKit.TEXT_MUTED))
+	else:
+		for pid in GameState.consensual_partner_ids:
+			var pname: String = str(pid)
+			if GameState.met_npcs.has(pid):
+				pname = str(GameState.met_npcs[pid].get("display_name", pid))
+			var b := UIKit.make_button("Negotiate CNC: " + pname, Color(0.50, 0.22, 0.36), Vector2(190, 36), 13)
+			var cap_id: String = pid
+			var cap_name: String = pname
+			b.pressed.connect(func() -> void:
+				visible = false
+				request_cnc_negotiation.emit(cap_id, cap_name)
+			)
+			_cnc_row.add_child(b)
 	for c in _upgrade_box.get_children():
 		c.queue_free()
 	for wid in WeaponData.ORDER:

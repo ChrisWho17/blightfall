@@ -1,7 +1,7 @@
 extends Node
 
 const SAVE_PATH := "user://blightfall_save_v1.json"
-const SAVE_SCHEMA_VERSION := 2
+const SAVE_SCHEMA_VERSION := 3
 
 var player_profile: BodyProfile = BodyProfile.make_default_player()
 
@@ -12,7 +12,8 @@ var max_stamina: float = 100.0
 var stamina: float = 100.0
 
 # Non-sexual knockdown consequence states
-var injured_hours: float = 0.0 # Slower movement & 70% max stamina when > 0
+var injured_hours: float = 0.0
+var last_knockdown_source: String = "undead" # Slower movement & 70% max stamina when > 0
 var captured_in_pen: bool = false
 var raider_stash_items: Dictionary = {} # {"scrap": int, "9mm": int, "shells": int, "smg": int}
 var knockdowns_total: int = 0
@@ -41,6 +42,9 @@ var partners_impregnated: int = 0
 var survivors_rescued: int = 0
 var opened_crates: Dictionary = {} # crate_id -> true
 var rescued_npc_ids: Dictionary = {} # npc_id -> true
+var consensual_partner_ids: Dictionary = {} # npc_id -> true (eligible for CNC pact negotiation)
+var cnc_pacts: Dictionary = {} # npc_id -> CncPact dict
+var aftercare_buff_hours: float = 0.0
 
 # Met living NPCs (npc_id -> BodyProfile dict) and pregnancy journal
 var met_npcs: Dictionary = {}
@@ -81,6 +85,9 @@ func reset_new_run(custom_profile: BodyProfile = null) -> void:
 	survivors_rescued = 0
 	opened_crates = {}
 	rescued_npc_ids = {}
+	consensual_partner_ids = {}
+	cnc_pacts = {}
+	aftercare_buff_hours = 0.0
 	met_npcs = {}
 	journal_log = ["Day 1: Entered Ashen Boulevard on the road to the Quarantine Evac Point."]
 	state_changed.emit()
@@ -119,6 +126,14 @@ func advance_time(hours: float) -> void:
 		day += 1
 	if injured_hours > 0.0:
 		injured_hours = maxf(0.0, injured_hours - hours)
+	if aftercare_buff_hours > 0.0:
+		aftercare_buff_hours = maxf(0.0, aftercare_buff_hours - hours)
+	var p_days_delta := hours / 24.0
+	for pid in cnc_pacts.keys():
+		var pact := CncPact.from_dict(cnc_pacts[pid])
+		if pact.active:
+			pact.tick_days(p_days_delta)
+			cnc_pacts[pid] = pact.to_dict()
 	var days_delta := hours / 24.0
 	if player_profile.pregnant:
 		player_profile.preg_days += days_delta
@@ -230,40 +245,116 @@ func retrieve_raider_stash() -> bool:
 	state_changed.emit()
 	return true
 
-# Evaluates consensual climax pregnancy (either way based on M/F/Futa anatomy)
-func resolve_climax_pregnancy(partner: BodyProfile, fertility_chance: float = 0.55, rng: RandomNumberGenerator = null) -> Dictionary:
-	var result := {"player_pregnant": false, "partner_pregnant": false}
+# Evaluates consensual climax pregnancy for a SINGLE act (giver_role = "player" or "npc").
+# ONLY the receiving partner of this act can conceive, and ONLY if finish_inside & allow_pregnancy are true.
+func resolve_act_conception(
+	partner: BodyProfile,
+	giver_role: String = "player",
+	finish_inside: bool = true,
+	allow_pregnancy: bool = true,
+	fertility_chance: float = 0.55,
+	rng: RandomNumberGenerator = null
+) -> Dictionary:
+	var result := {"player_pregnant": false, "partner_pregnant": false, "giver_role": giver_role, "finish_inside": finish_inside}
 	if partner == null or not partner.is_living or partner.age < 21:
 		return result
+	consensual_partner_ids[partner.id] = true
 	var r := rng if rng != null else RandomNumberGenerator.new()
 	if rng == null:
 		r.randomize()
-	# Partner -> Player
-	if partner.has_penis() and player_profile.has_vagina() and not player_profile.pregnant:
-		if r.randf() < fertility_chance:
-			player_profile.pregnant = true
-			player_profile.preg_days = 0.25
-			player_profile.preg_partner = partner.display_name
-			player_profile.preg_count += 1
-			result["player_pregnant"] = true
-			journal_log.append("Day %d: Knocked up by %s!" % [day, partner.display_name])
-			pregnancy_updated.emit(player_profile.display_name, partner.display_name)
-	# Player -> Partner
-	if player_profile.has_penis() and partner.has_vagina() and not partner.pregnant:
-		if r.randf() < fertility_chance:
-			partner.pregnant = true
-			partner.preg_days = 0.25
-			partner.preg_partner = player_profile.display_name
-			partner.preg_count += 1
-			partners_impregnated += 1
-			result["partner_pregnant"] = true
-			journal_log.append("Day %d: Knocked up %s!" % [day, partner.display_name])
-			pregnancy_updated.emit(partner.display_name, player_profile.display_name)
+
+	if finish_inside and allow_pregnancy:
+		if giver_role == "npc":
+			# Partner penetrates Player -> ONLY Player can conceive from this act
+			if partner.has_penis() and player_profile.has_vagina() and not player_profile.pregnant:
+				if r.randf() < fertility_chance:
+					player_profile.pregnant = true
+					player_profile.preg_days = 0.25
+					player_profile.preg_partner = partner.display_name
+					player_profile.preg_count += 1
+					result["player_pregnant"] = true
+					journal_log.append("Day %d: Knocked up by %s!" % [day, partner.display_name])
+					pregnancy_updated.emit(player_profile.display_name, partner.display_name)
+		else:
+			# Player penetrates Partner -> ONLY Partner can conceive from this act
+			if player_profile.has_penis() and partner.has_vagina() and not partner.pregnant:
+				if r.randf() < fertility_chance:
+					partner.pregnant = true
+					partner.preg_days = 0.25
+					partner.preg_partner = player_profile.display_name
+					partner.preg_count += 1
+					partners_impregnated += 1
+					result["partner_pregnant"] = true
+					journal_log.append("Day %d: Knocked up %s!" % [day, partner.display_name])
+					pregnancy_updated.emit(partner.display_name, player_profile.display_name)
+
 	update_npc_profile(partner)
 	mark_survivor_rescued(partner.id, partner.display_name)
 	scenes_completed += 1
 	state_changed.emit()
 	return result
+
+# Legacy wrapper forwarding to single-act conception with inferred default giver
+func resolve_climax_pregnancy(partner: BodyProfile, fertility_chance: float = 0.55, rng: RandomNumberGenerator = null, giver_role: String = "") -> Dictionary:
+	var role := giver_role
+	if role == "":
+		if player_profile.has_penis() and partner != null and partner.has_vagina():
+			role = "player"
+		elif partner != null and partner.has_penis() and player_profile.has_vagina():
+			role = "npc"
+		else:
+			role = "player"
+	return resolve_act_conception(partner, role, true, true, fertility_chance, rng)
+
+# --- Negotiated CNC Pact Helpers (living 21+ consensual partners only) ---
+func can_negotiate_cnc_with(partner_id: String) -> bool:
+	if not consensual_partner_ids.has(partner_id):
+		return false
+	var prof := get_npc_profile(partner_id)
+	return prof != null and prof.is_living and prof.age >= 21
+
+func set_cnc_pact(pact: CncPact) -> bool:
+	if pact == null or not can_negotiate_cnc_with(pact.partner_id):
+		return false
+	if not (pact.player_agreed and pact.partner_agreed):
+		return false
+	pact.active = true
+	cnc_pacts[pact.partner_id] = pact.to_dict()
+	journal_log.append("Day %d: Negotiated CNC pact with %s (Safeword: %s)." % [day, pact.partner_name, pact.safeword])
+	state_changed.emit()
+	return true
+
+func get_cnc_pact(partner_id: String) -> CncPact:
+	if cnc_pacts.has(partner_id):
+		var p := CncPact.from_dict(cnc_pacts[partner_id])
+		if p.is_valid_and_active():
+			return p
+	return null
+
+func get_active_cnc_pacts() -> Array[CncPact]:
+	var out: Array[CncPact] = []
+	for pid in cnc_pacts.keys():
+		var p := CncPact.from_dict(cnc_pacts[pid])
+		if p.is_valid_and_active():
+			out.append(p)
+	return out
+
+func revoke_cnc_pact(partner_id: String) -> bool:
+	if not cnc_pacts.has(partner_id):
+		return false
+	var p := CncPact.from_dict(cnc_pacts[partner_id])
+	p.revoke()
+	cnc_pacts[partner_id] = p.to_dict()
+	journal_log.append("Day %d: Revoked CNC pact with %s." % [day, p.partner_name])
+	state_changed.emit()
+	return true
+
+func apply_aftercare_buff(partner_name: String) -> void:
+	hp = minf(max_hp, hp + 20.0)
+	stamina = minf(get_effective_max_stamina(), stamina + 30.0)
+	aftercare_buff_hours = 3.0
+	journal_log.append("Day %d: Aftercare check-in with %s (+20 HP, +30 Stamina, 3h recovery buff)." % [day, partner_name])
+	state_changed.emit()
 
 # Three distinct M / F / Futa endgames with pregnancy-driven variants
 func compute_endgame_data() -> Dictionary:
@@ -422,6 +513,9 @@ func to_save_dict() -> Dictionary:
 		"survivors_rescued": survivors_rescued,
 		"opened_crates": opened_crates.duplicate(true),
 		"rescued_npc_ids": rescued_npc_ids.duplicate(true),
+		"consensual_partner_ids": consensual_partner_ids.duplicate(true),
+		"cnc_pacts": cnc_pacts.duplicate(true),
+		"aftercare_buff_hours": aftercare_buff_hours,
 		"met_npcs": met_npcs.duplicate(true),
 		"journal_log": journal_log.duplicate(),
 	}
@@ -470,6 +564,9 @@ func from_save_dict(d: Dictionary) -> bool:
 	survivors_rescued = int(d.get("survivors_rescued", 0))
 	opened_crates = d.get("opened_crates", {}).duplicate(true)
 	rescued_npc_ids = d.get("rescued_npc_ids", {}).duplicate(true)
+	consensual_partner_ids = d.get("consensual_partner_ids", {}).duplicate(true)
+	cnc_pacts = d.get("cnc_pacts", {}).duplicate(true)
+	aftercare_buff_hours = float(d.get("aftercare_buff_hours", 0.0))
 	met_npcs = d.get("met_npcs", {}).duplicate(true)
 	journal_log.clear()
 	for line in d.get("journal_log", []):

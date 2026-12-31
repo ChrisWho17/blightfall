@@ -82,6 +82,42 @@ func _build_ui() -> void:
 	rand_btn.pressed.connect(_randomize_body)
 	preview_btns.add_child(rand_btn)
 
+	var ward_row := HBoxContainer.new()
+	ward_row.add_theme_constant_override("separation", 6)
+	left_v.add_child(ward_row)
+
+	var top_btn := UIKit.make_button("Top", Color(0.24, 0.26, 0.34), Vector2(72, 34), 13)
+	top_btn.pressed.connect(func() -> void:
+		var idx := BodyProfile.TOP_STYLES.find(working_profile.top_style)
+		working_profile.top_style = BodyProfile.TOP_STYLES[(idx + 1) % BodyProfile.TOP_STYLES.size()]
+		_sync_from_profile()
+	)
+	ward_row.add_child(top_btn)
+
+	var bot_btn := UIKit.make_button("Bottom", Color(0.24, 0.26, 0.34), Vector2(82, 34), 13)
+	bot_btn.pressed.connect(func() -> void:
+		var idx := BodyProfile.BOTTOM_STYLES.find(working_profile.bottom_style)
+		working_profile.bottom_style = BodyProfile.BOTTOM_STYLES[(idx + 1) % BodyProfile.BOTTOM_STYLES.size()]
+		_sync_from_profile()
+	)
+	ward_row.add_child(bot_btn)
+
+	var und_btn := UIKit.make_button("Undies", Color(0.32, 0.22, 0.34), Vector2(78, 34), 13)
+	und_btn.pressed.connect(func() -> void:
+		var idx := BodyProfile.UNDERWEAR_STYLES.find(working_profile.underwear_style)
+		working_profile.underwear_style = BodyProfile.UNDERWEAR_STYLES[(idx + 1) % BodyProfile.UNDERWEAR_STYLES.size()]
+		_sync_from_profile()
+	)
+	ward_row.add_child(und_btn)
+
+	var hair_style_btn := UIKit.make_button("Hair", Color(0.30, 0.26, 0.22), Vector2(68, 34), 13)
+	hair_style_btn.pressed.connect(func() -> void:
+		var idx := BodyProfile.HAIR_STYLES.find(working_profile.hair_style)
+		working_profile.hair_style = BodyProfile.HAIR_STYLES[(idx + 1) % BodyProfile.HAIR_STYLES.size()]
+		_sync_from_profile()
+	)
+	ward_row.add_child(hair_style_btn)
+
 	# Right sliders column
 	var right_panel := PanelContainer.new()
 	right_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL

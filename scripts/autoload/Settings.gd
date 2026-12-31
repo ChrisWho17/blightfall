@@ -11,6 +11,7 @@ var controls_scale: float = 1.0
 var haptics_enabled: bool = true
 var jiggle_enabled: bool = true
 var jiggle_intensity: float = 1.0 # 0.0 .. 2.0
+var cnc_ambush_enabled: bool = false # Default OFF; only active with negotiated CNC pact
 
 signal settings_changed
 
@@ -28,6 +29,7 @@ func to_dict() -> Dictionary:
 		"haptics_enabled": haptics_enabled,
 		"jiggle_enabled": jiggle_enabled,
 		"jiggle_intensity": jiggle_intensity,
+		"cnc_ambush_enabled": cnc_ambush_enabled,
 	}
 
 func from_dict(d: Dictionary) -> void:
@@ -40,6 +42,7 @@ func from_dict(d: Dictionary) -> void:
 	haptics_enabled = bool(d.get("haptics_enabled", true))
 	jiggle_enabled = bool(d.get("jiggle_enabled", true))
 	jiggle_intensity = clampf(float(d.get("jiggle_intensity", 1.0)), 0.0, 2.0)
+	cnc_ambush_enabled = bool(d.get("cnc_ambush_enabled", false))
 	settings_changed.emit()
 
 func save_settings(path: String = SETTINGS_PATH) -> bool:
