@@ -1,9 +1,14 @@
 extends RefCounted
 class_name ScenePoseAnimator
 
-# Keyframed, eased 2D skeletal pose animator for all 5 in-world positions:
+# v0.4.1 Anatomically Coherent Keyframed Pose Animator for ALL 5 positions:
 # missionary, doggy, cowgirl, standing, pinned.
-# Uses 2-bone analytical IK so knees/elbows bend naturally and hands grip the partner's body!
+# Guarantees:
+# - Every limb segment strictly solved via 2-bone IK (exact bone lengths, zero detached limbs!)
+# - Head strictly connected to neck
+# - Giver's cock_base anchored to pelvis and aligned directly into receiver's vagina_target
+# - Partial insertion depth rendered cleanly via occlusion at penetration_entry
+# - Only ONE engaged cock (giver's), never floating mid-air!
 
 const POSITIONS: Array[String] = ["missionary", "doggy", "cowgirl", "standing", "pinned"]
 
@@ -20,6 +25,18 @@ static func stage_to_expression(arousal: float, is_climax: bool, is_cnc_struggle
 		return "flushed"
 	return "calm"
 
+static func _solve_leg_exact(rig: CharacterRig, side: String, hip: Vector2, foot_target: Vector2, l1: float, l2: float, bend: float) -> void:
+	rig.bones["hip_" + side] = hip
+	var ik := CharacterRig.solve_2bone_ik(hip, foot_target, l1, l2, bend)
+	rig.bones["knee_" + side] = ik["joint"]
+	rig.bones["foot_" + side] = ik["end"]
+
+static func _solve_arm_exact(rig: CharacterRig, side: String, shoulder: Vector2, hand_target: Vector2, l1: float, l2: float, bend: float) -> void:
+	rig.bones["shoulder_" + side] = shoulder
+	var ik := CharacterRig.solve_2bone_ik(shoulder, hand_target, l1, l2, bend)
+	rig.bones["elbow_" + side] = ik["joint"]
+	rig.bones["hand_" + side] = ik["end"]
+
 static func build_scene_rigs(
 	anchor: Vector2,
 	giver_prof: BodyProfile,
@@ -35,209 +52,196 @@ static func build_scene_rigs(
 ) -> Dictionary:
 	var g := CharacterRig.new()
 	var r := CharacterRig.new()
-	g.scale = clampf(giver_prof.height_scale(), 0.90, 1.14)
-	r.scale = clampf(recv_prof.height_scale(), 0.90, 1.14)
+	g.scale = clampf(giver_prof.height_scale(), 0.90, 1.12)
+	r.scale = clampf(recv_prof.height_scale(), 0.90, 1.12)
 	g.arousal = clampf(0.45 + arousal * 0.55, 0.0, 1.0)
 	r.arousal = clampf(0.35 + arousal * 0.65, 0.0, 1.0)
 	g.expression = stage_to_expression(arousal, is_climax, false)
-	r.expression = stage_to_expression(arousal, is_climax, is_cnc and arousal < 0.5)
+	r.expression = stage_to_expression(arousal, is_climax, is_cnc and arousal < 0.55)
 	g.breath = sin(phase * 0.5) * 0.5 + 0.5
 	r.breath = sin(phase * 0.5 + 0.8) * 0.5 + 0.5
 	g.view_angle = "side"
 	r.view_angle = "side"
+	g.is_giver_engaged = giver_prof.has_penis()
+	r.is_giver_engaged = false
 
-	# Smooth eased elliptical hip thrust arc + partner recoil
-	var thrust := (0.5 - 0.5 * cos(phase)) * depth # 0..depth smooth ease-in-out
-	var arc_y := sin(phase) * (2.6 * depth)
-	var recoil := thrust * 3.8 # partner rocks with each deep thrust
 	var gs := g.scale
 	var rs := r.scale
+	var g_lu := 19.0 * gs; var g_ll := 19.0 * gs; var g_au := 13.8 * gs; var g_al := 13.2 * gs
+	var r_lu := 19.0 * rs; var r_ll := 19.0 * rs; var r_au := 13.8 * rs; var r_al := 13.2 * rs
+	g.bone_lengths = {"leg_u": g_lu, "leg_l": g_ll, "arm_u": g_au, "arm_l": g_al, "neck_l": 4.6 * gs, "head_l": 6.6 * gs}
+	r.bone_lengths = {"leg_u": r_lu, "leg_l": r_ll, "arm_u": r_au, "arm_l": r_al, "neck_l": 4.6 * rs, "head_l": 6.6 * rs}
 
-	var contact_pt := anchor + Vector2(0.0, -20.0)
+	# Smooth eased thrust 0..depth (0 = pulled back showing shaft, 1 = buried deep!)
+	var thrust := (0.5 - 0.5 * cos(phase)) * clampf(depth, 0.25, 1.0)
+	var arc_y := sin(phase) * (2.0 * depth)
+	var recoil := thrust * 3.0
 
-	if pos_id == "doggy" or pos_id == "pinned":
-		# Receiver on hands & knees (or pressed low on chest for CNC Pinned); Giver kneeling behind gripping hips!
+	if pos_id == "doggy":
+		# Clear, readable Doggy: Receiver on hands & knees (breasts/belly hang DOWN!); Giver kneeling upright behind!
 		g.facing = 1.0
 		r.facing = 1.0
-		var pinned_drop := 9.0 * rs if pos_id == "pinned" else 0.0
-		var r_pel := anchor + Vector2(14.0 * rs + recoil, -27.0 * rs + pinned_drop * 0.35 - arc_y * 0.3)
-		var r_sp := r_pel + Vector2(12.5 * rs, 1.5 * rs + pinned_drop * 0.35)
-		var r_ch := r_sp + Vector2(12.5 * rs, 2.5 * rs + pinned_drop * 0.55 - r.breath * 1.2)
-		var r_nk := r_ch + Vector2(5.5 * rs, -2.5 * rs)
-		var r_hd := r_nk + Vector2(5.5 * rs, -2.0 * rs + (2.5 if is_climax else 0.0))
+		r.custom_front_dir = Vector2(0.15, 0.99).normalized()
+		var r_pel := anchor + Vector2(14.0 * rs + recoil, -25.0 * rs)
+		var r_sp := r_pel + Vector2(12.0 * rs, 1.0 * rs)
+		var r_ch := r_sp + Vector2(12.5 * rs, 1.2 * rs - r.breath * 0.9)
+		var r_nk := r_ch + Vector2(4.4 * rs, -2.0 * rs)
+		var r_hd := r_nk + Vector2(6.0 * rs, -2.2 * rs)
 		r.bones["pelvis"] = r_pel; r.bones["spine"] = r_sp; r.bones["chest"] = r_ch; r.bones["neck"] = r_nk; r.bones["head"] = r_hd
-		r.bones["hip_l"] = r_pel + Vector2(-1.5 * rs, -1.0 * rs)
-		r.bones["hip_r"] = r_pel + Vector2(1.5 * rs, 1.0 * rs)
-		# Kneeling legs with 2-bone IK
-		var r_knee_pos := Vector2(r_pel.x - 1.0 * rs, anchor.y - 3.5 * rs)
-		var r_foot_pos := Vector2(r_pel.x - 17.0 * rs, anchor.y - 2.0 * rs)
-		r.bones["knee_l"] = r_knee_pos + Vector2(-2.0 * rs, -1.0 * rs); r.bones["foot_l"] = r_foot_pos + Vector2(-2.0 * rs, 0.0)
-		r.bones["knee_r"] = r_knee_pos; r.bones["foot_r"] = r_foot_pos
-		# Bracing arms on floor (or pinned forearms) via 2-bone IK
-		r.bones["shoulder_l"] = r_ch + Vector2(-1.0 * rs, -2.0 * rs)
-		r.bones["shoulder_r"] = r_ch + Vector2(1.5 * rs, 1.5 * rs)
-		var r_hand_t := Vector2(r_ch.x + (9.0 if pos_id == "pinned" else 4.0) * rs, anchor.y - 2.0 * rs)
-		var r_la := CharacterRig.solve_2bone_ik(r.bones["shoulder_l"], r_hand_t + Vector2(-2.0 * rs, 0.0), 14.0 * rs, 13.5 * rs, -1.0)
-		var r_ra := CharacterRig.solve_2bone_ik(r.bones["shoulder_r"], r_hand_t, 14.0 * rs, 13.5 * rs, -1.0)
-		r.bones["elbow_l"] = r_la["joint"]; r.bones["hand_l"] = r_la["end"]
-		r.bones["elbow_r"] = r_ra["joint"]; r.bones["hand_r"] = r_ra["end"]
+		# Kneeling legs via exact 2-bone IK (knees on floor under pelvis, feet back behind!)
+		_solve_leg_exact(r, "l", r_pel + Vector2(-1.0 * rs, -1.0 * rs), Vector2(r_pel.x - 14.0 * rs, anchor.y - 2.0 * rs), r_lu, r_ll, -1.0)
+		_solve_leg_exact(r, "r", r_pel + Vector2(1.0 * rs, 1.0 * rs), Vector2(r_pel.x - 11.0 * rs, anchor.y - 1.5 * rs), r_lu, r_ll, -1.0)
+		# Bracing straight-ish arms supporting chest cleanly on the floor!
+		_solve_arm_exact(r, "l", r_ch + Vector2(-1.0 * rs, -1.0 * rs), Vector2(r_ch.x + 2.0 * rs, anchor.y - 1.5 * rs), r_au, r_al, -1.0)
+		_solve_arm_exact(r, "r", r_ch + Vector2(1.0 * rs, 1.0 * rs), Vector2(r_ch.x + 5.0 * rs, anchor.y - 1.5 * rs), r_au, r_al, -1.0)
 
-		# Giver kneeling behind with elliptical hip thrust
-		var g_pel := anchor + Vector2(-10.0 * gs + thrust * 13.0 * gs, -28.0 * gs + arc_y * 0.5)
-		var g_lean := 0.58 if pos_id == "pinned" else 0.34
-		var g_sp := g_pel + Vector2(sin(g_lean) * 12.5 * gs, -cos(g_lean) * 12.5 * gs)
-		var g_ch := g_sp + Vector2(sin(g_lean) * 12.5 * gs, -cos(g_lean) * 12.5 * gs)
-		var g_nk := g_ch + Vector2(4.0 * gs, -4.0 * gs)
-		var g_hd := g_nk + Vector2(4.5 * gs, -5.0 * gs)
+		# Giver kneeling upright behind with smooth hip thrust into receiver's pelvis!
+		var g_pel := r_pel + Vector2((-11.5 + thrust * 5.8) * gs, -0.5 * gs + arc_y * 0.30)
+		var g_sp := g_pel + Vector2(3.0 * gs, -12.0 * gs)
+		var g_ch := g_sp + Vector2(4.0 * gs, -12.2 * gs)
+		var g_nk := g_ch + Vector2(2.2 * gs, -4.2 * gs)
+		var g_hd := g_nk + Vector2(2.4 * gs, -6.2 * gs)
 		g.bones["pelvis"] = g_pel; g.bones["spine"] = g_sp; g.bones["chest"] = g_ch; g.bones["neck"] = g_nk; g.bones["head"] = g_hd
-		g.bones["hip_l"] = g_pel + Vector2(-1.5 * gs, -1.0 * gs)
-		g.bones["hip_r"] = g_pel + Vector2(1.5 * gs, 1.0 * gs)
-		g.bones["knee_l"] = Vector2(g_pel.x - 4.0 * gs, anchor.y - 3.5 * gs)
-		g.bones["foot_l"] = Vector2(g_pel.x - 21.0 * gs, anchor.y - 2.0 * gs)
-		g.bones["knee_r"] = Vector2(g_pel.x + 1.0 * gs, anchor.y - 3.5 * gs)
-		g.bones["foot_r"] = Vector2(g_pel.x - 16.0 * gs, anchor.y - 2.0 * gs)
-		g.bones["shoulder_l"] = g_ch + Vector2(-1.5 * gs, -1.5 * gs)
-		g.bones["shoulder_r"] = g_ch + Vector2(1.5 * gs, 1.5 * gs)
-		# IK hands ACTUALLY GRIPPING receiver's hips / upper back!
-		var grip_l := r_sp + Vector2(-2.0 * rs, -2.0 * rs) if pos_id == "pinned" else r_pel + Vector2(2.0 * rs, -3.5 * rs)
-		var grip_r := r_ch + Vector2(-1.0 * rs, -1.5 * rs) if pos_id == "pinned" else r_pel + Vector2(3.0 * rs, 1.0 * rs)
-		var g_la := CharacterRig.solve_2bone_ik(g.bones["shoulder_l"], grip_l, 14.5 * gs, 14.0 * gs, 1.0)
-		var g_ra := CharacterRig.solve_2bone_ik(g.bones["shoulder_r"], grip_r, 14.5 * gs, 14.0 * gs, 1.0)
-		g.bones["elbow_l"] = g_la["joint"]; g.bones["hand_l"] = g_la["end"]
-		g.bones["elbow_r"] = g_ra["joint"]; g.bones["hand_r"] = g_ra["end"]
+		_solve_leg_exact(g, "l", g_pel + Vector2(-1.0 * gs, -1.0 * gs), Vector2(g_pel.x - 16.0 * gs, anchor.y - 2.0 * gs), g_lu, g_ll, -1.0)
+		_solve_leg_exact(g, "r", g_pel + Vector2(1.0 * gs, 1.0 * gs), Vector2(g_pel.x - 12.0 * gs, anchor.y - 1.5 * gs), g_lu, g_ll, -1.0)
+		# Giver hands gripping receiver's waist/hips via 2-bone IK!
+		_solve_arm_exact(g, "l", g_ch + Vector2(-1.0 * gs, -1.0 * gs), r_pel + Vector2(2.0 * rs, -4.0 * rs), g_au, g_al, 1.0)
+		_solve_arm_exact(g, "r", g_ch + Vector2(1.0 * gs, 1.0 * gs), r_pel + Vector2(3.0 * rs, 0.5 * rs), g_au, g_al, 1.0)
 
-		contact_pt = r_pel + Vector2(-5.5 * rs, 3.0 * rs)
+	elif pos_id == "pinned":
+		# Clear, readable CNC Pinned (prone bone / face-down press — breasts/belly hang DOWN!)
+		g.facing = 1.0
+		r.facing = 1.0
+		r.custom_front_dir = Vector2(0.10, 0.99).normalized()
+		var r_pel := anchor + Vector2(12.0 * rs + recoil, -18.5 * rs)
+		var r_sp := r_pel + Vector2(12.0 * rs, 4.0 * rs)
+		var r_ch := r_sp + Vector2(12.0 * rs, 4.5 * rs - r.breath * 0.7)
+		var r_nk := r_ch + Vector2(4.4 * rs, -1.0 * rs)
+		var r_hd := r_nk + Vector2(6.2 * rs, -1.0 * rs)
+		r.bones["pelvis"] = r_pel; r.bones["spine"] = r_sp; r.bones["chest"] = r_ch; r.bones["neck"] = r_nk; r.bones["head"] = r_hd
+		# Receiver legs neatly extended back along the street floor (zero jumble!)
+		_solve_leg_exact(r, "l", r_pel + Vector2(-1.0 * rs, -1.0 * rs), Vector2(r_pel.x - 16.0 * rs, anchor.y - 2.0 * rs), r_lu, r_ll, -1.0)
+		_solve_leg_exact(r, "r", r_pel + Vector2(1.0 * rs, 1.0 * rs), Vector2(r_pel.x - 13.0 * rs, anchor.y - 1.5 * rs), r_lu, r_ll, -1.0)
+		# Receiver arms cleanly braced forward in front of head/shoulders on the ground!
+		_solve_arm_exact(r, "l", r_ch + Vector2(-1.0 * rs, -1.0 * rs), Vector2(r_hd.x + 14.0 * rs, anchor.y - 1.5 * rs), r_au, r_al, 1.0)
+		_solve_arm_exact(r, "r", r_ch + Vector2(1.0 * rs, 1.0 * rs), Vector2(r_hd.x + 10.0 * rs, anchor.y - 1.5 * rs), r_au, r_al, 1.0)
+
+		# Giver kneeling & leaning forward over receiver's back, pinning shoulder & hip!
+		var g_pel := r_pel + Vector2((-11.2 + thrust * 5.5) * gs, -2.5 * gs + arc_y * 0.30)
+		var g_sp := g_pel + Vector2(8.0 * gs, -9.2 * gs)
+		var g_ch := g_sp + Vector2(8.5 * gs, -8.8 * gs)
+		var g_nk := g_ch + Vector2(3.6 * gs, -2.8 * gs)
+		var g_hd := g_nk + Vector2(4.4 * gs, -4.6 * gs)
+		g.bones["pelvis"] = g_pel; g.bones["spine"] = g_sp; g.bones["chest"] = g_ch; g.bones["neck"] = g_nk; g.bones["head"] = g_hd
+		_solve_leg_exact(g, "l", g_pel + Vector2(-1.0 * gs, -1.0 * gs), Vector2(g_pel.x - 18.0 * gs, anchor.y - 2.0 * gs), g_lu, g_ll, -1.0)
+		_solve_leg_exact(g, "r", g_pel + Vector2(1.0 * gs, 1.0 * gs), Vector2(g_pel.x - 14.0 * gs, anchor.y - 1.5 * gs), g_lu, g_ll, -1.0)
+		_solve_arm_exact(g, "l", g_ch + Vector2(-1.0 * gs, -1.0 * gs), r_ch + Vector2(-1.0 * rs, -3.5 * rs), g_au, g_al, 1.0)
+		_solve_arm_exact(g, "r", g_ch + Vector2(1.0 * gs, 1.0 * gs), r_sp + Vector2(2.0 * rs, -2.0 * rs), g_au, g_al, 1.0)
 
 	elif pos_id == "missionary":
-		# Receiver lying on back with knees bent up; Giver hovering/thrusting on top
+		# Clear, readable Missionary: Receiver on back (front UP!), Giver hovering on top (front DOWN!)
 		g.facing = 1.0
 		r.facing = -1.0
-		var r_pel := anchor + Vector2(6.0 * rs + recoil * 0.7, -8.0 * rs)
-		var r_sp := r_pel + Vector2(12.5 * rs, -1.2 * rs - thrust * 1.4)
-		var r_ch := r_sp + Vector2(12.0 * rs, -1.0 * rs - r.breath * 1.2)
-		var r_nk := r_ch + Vector2(5.0 * rs, -1.5 * rs)
-		var r_hd := r_nk + Vector2(5.5 * rs, -1.0 * rs)
+		r.custom_front_dir = Vector2(-0.15, -0.99).normalized()
+		g.custom_front_dir = Vector2(0.45, 0.89).normalized()
+		var r_pel := anchor + Vector2(4.0 * rs + recoil * 0.6, -7.5 * rs)
+		var r_sp := r_pel + Vector2(12.2 * rs, -0.8 * rs)
+		var r_ch := r_sp + Vector2(12.2 * rs, -0.8 * rs - r.breath * 0.8)
+		var r_nk := r_ch + Vector2(4.5 * rs, -1.0 * rs)
+		var r_hd := r_nk + Vector2(6.4 * rs, -0.8 * rs)
 		r.bones["pelvis"] = r_pel; r.bones["spine"] = r_sp; r.bones["chest"] = r_ch; r.bones["neck"] = r_nk; r.bones["head"] = r_hd
-		r.bones["hip_l"] = r_pel + Vector2(-1.0 * rs, -1.5 * rs); r.bones["hip_r"] = r_pel + Vector2(1.0 * rs, 1.0 * rs)
-		var r_ll := CharacterRig.solve_2bone_ik(r.bones["hip_l"], r_pel + Vector2(-15.0 * rs, -14.0 * rs), 19.0 * rs, 18.5 * rs, 1.0)
-		var r_rl := CharacterRig.solve_2bone_ik(r.bones["hip_r"], r_pel + Vector2(-10.0 * rs, -12.0 * rs), 19.0 * rs, 18.5 * rs, 1.0)
-		r.bones["knee_l"] = r_ll["joint"]; r.bones["foot_l"] = r_ll["end"]
-		r.bones["knee_r"] = r_rl["joint"]; r.bones["foot_r"] = r_rl["end"]
-		r.bones["shoulder_l"] = r_ch + Vector2(-1.0 * rs, -1.5 * rs); r.bones["shoulder_r"] = r_ch + Vector2(1.0 * rs, 1.5 * rs)
+		# Receiver bent knees raised comfortably around giver's hips
+		_solve_leg_exact(r, "l", r_pel + Vector2(-1.0 * rs, -1.0 * rs), Vector2(r_pel.x - 20.0 * rs, anchor.y - 8.0 * rs), r_lu, r_ll, 1.0)
+		_solve_leg_exact(r, "r", r_pel + Vector2(1.0 * rs, 1.0 * rs), Vector2(r_pel.x - 16.0 * rs, anchor.y - 5.0 * rs), r_lu, r_ll, 1.0)
 
-		var g_pel := anchor + Vector2(-10.0 * gs + thrust * 12.0 * gs, -16.0 * gs + arc_y * 0.45)
-		var g_sp := g_pel + Vector2(11.0 * gs, -6.5 * gs)
-		var g_ch := g_sp + Vector2(11.0 * gs, -6.0 * gs)
-		var g_nk := g_ch + Vector2(5.0 * gs, -2.5 * gs)
-		var g_hd := g_nk + Vector2(5.5 * gs, -1.5 * gs)
+		var g_pel := r_pel + Vector2((-10.8 + thrust * 5.5) * gs, -6.2 * gs + arc_y * 0.35)
+		var g_sp := g_pel + Vector2(10.5 * gs, -5.8 * gs)
+		var g_ch := g_sp + Vector2(10.8 * gs, -5.6 * gs)
+		var g_nk := g_ch + Vector2(4.2 * gs, -2.0 * gs)
+		var g_hd := g_nk + Vector2(5.6 * gs, -2.4 * gs)
 		g.bones["pelvis"] = g_pel; g.bones["spine"] = g_sp; g.bones["chest"] = g_ch; g.bones["neck"] = g_nk; g.bones["head"] = g_hd
-		g.bones["hip_l"] = g_pel + Vector2(-1.5 * gs, -1.0 * gs); g.bones["hip_r"] = g_pel + Vector2(1.5 * gs, 1.0 * gs)
-		g.bones["knee_l"] = Vector2(g_pel.x - 14.0 * gs, anchor.y - 3.0 * gs); g.bones["foot_l"] = Vector2(g_pel.x - 29.0 * gs, anchor.y - 2.0 * gs)
-		g.bones["knee_r"] = Vector2(g_pel.x - 10.0 * gs, anchor.y - 3.0 * gs); g.bones["foot_r"] = Vector2(g_pel.x - 25.0 * gs, anchor.y - 2.0 * gs)
-		g.bones["shoulder_l"] = g_ch + Vector2(-1.0 * gs, -1.5 * gs); g.bones["shoulder_r"] = g_ch + Vector2(1.5 * gs, 1.5 * gs)
-		# Giver braces hands beside receiver's shoulders; Receiver grips giver's back!
-		var g_la := CharacterRig.solve_2bone_ik(g.bones["shoulder_l"], r_ch + Vector2(2.0 * rs, 5.0 * rs), 14.5 * gs, 14.0 * gs, -1.0)
-		var g_ra := CharacterRig.solve_2bone_ik(g.bones["shoulder_r"], r_ch + Vector2(-3.0 * rs, 6.0 * rs), 14.5 * gs, 14.0 * gs, -1.0)
-		g.bones["elbow_l"] = g_la["joint"]; g.bones["hand_l"] = g_la["end"]
-		g.bones["elbow_r"] = g_ra["joint"]; g.bones["hand_r"] = g_ra["end"]
-		var r_la := CharacterRig.solve_2bone_ik(r.bones["shoulder_l"], g_ch + Vector2(-3.0 * gs, -1.0 * gs), 14.0 * rs, 13.5 * rs, 1.0)
-		var r_ra := CharacterRig.solve_2bone_ik(r.bones["shoulder_r"], g_sp + Vector2(1.0 * gs, -1.0 * gs), 14.0 * rs, 13.5 * rs, 1.0)
-		r.bones["elbow_l"] = r_la["joint"]; r.bones["hand_l"] = r_la["end"]
-		r.bones["elbow_r"] = r_ra["joint"]; r.bones["hand_r"] = r_ra["end"]
-
-		contact_pt = r_pel + Vector2(-4.0 * rs, -1.0 * rs)
+		_solve_leg_exact(g, "l", g_pel + Vector2(-1.0 * gs, -1.0 * gs), Vector2(g_pel.x - 24.0 * gs, anchor.y - 2.0 * gs), g_lu, g_ll, -1.0)
+		_solve_leg_exact(g, "r", g_pel + Vector2(1.0 * gs, 1.0 * gs), Vector2(g_pel.x - 20.0 * gs, anchor.y - 1.5 * gs), g_lu, g_ll, -1.0)
+		# Giver hands brace beside receiver's shoulders; Receiver hands hold giver's back!
+		_solve_arm_exact(g, "l", g_ch + Vector2(-1.0 * gs, -1.0 * gs), Vector2(r_ch.x + 2.0 * rs, anchor.y - 2.0 * rs), g_au, g_al, -1.0)
+		_solve_arm_exact(g, "r", g_ch + Vector2(1.0 * gs, 1.0 * gs), Vector2(r_ch.x - 2.0 * rs, anchor.y - 1.5 * rs), g_au, g_al, -1.0)
+		_solve_arm_exact(r, "l", r_ch + Vector2(-1.0 * rs, -1.0 * rs), g_ch + Vector2(-2.0 * gs, -1.0 * gs), r_au, r_al, 1.0)
+		_solve_arm_exact(r, "r", r_ch + Vector2(1.0 * rs, 1.0 * rs), g_sp + Vector2(2.0 * gs, -1.0 * gs), r_au, r_al, 1.0)
 
 	elif pos_id == "cowgirl":
-		# Giver lying back; Receiver straddling on top riding with vertical bounce + hip grind!
+		# Clear, readable Cowgirl: Giver lying back (front UP!), Receiver straddling upright on top!
 		g.facing = -1.0
 		r.facing = 1.0
-		var g_pel := anchor + Vector2(-2.0 * gs, -8.5 * gs)
-		var g_sp := g_pel + Vector2(12.5 * gs, -2.5 * gs)
-		var g_ch := g_sp + Vector2(12.0 * gs, -3.5 * gs)
-		var g_nk := g_ch + Vector2(4.5 * gs, -3.0 * gs)
-		var g_hd := g_nk + Vector2(4.0 * gs, -3.5 * gs)
+		g.custom_front_dir = Vector2(-0.10, -0.99).normalized()
+		var g_pel := anchor + Vector2(-4.0 * gs, -7.5 * gs)
+		var g_sp := g_pel + Vector2(12.2 * gs, -1.5 * gs)
+		var g_ch := g_sp + Vector2(12.0 * gs, -2.5 * gs)
+		var g_nk := g_ch + Vector2(4.2 * gs, -2.2 * gs)
+		var g_hd := g_nk + Vector2(5.2 * gs, -3.6 * gs)
 		g.bones["pelvis"] = g_pel; g.bones["spine"] = g_sp; g.bones["chest"] = g_ch; g.bones["neck"] = g_nk; g.bones["head"] = g_hd
-		g.bones["hip_l"] = g_pel + Vector2(-1.0 * gs, -1.0 * gs); g.bones["hip_r"] = g_pel + Vector2(1.0 * gs, 1.0 * gs)
-		g.bones["knee_l"] = Vector2(g_pel.x - 16.0 * gs, anchor.y - 4.0 * gs); g.bones["foot_l"] = Vector2(g_pel.x - 32.0 * gs, anchor.y - 2.0 * gs)
-		g.bones["knee_r"] = Vector2(g_pel.x - 13.0 * gs, anchor.y - 3.5 * gs); g.bones["foot_r"] = Vector2(g_pel.x - 29.0 * gs, anchor.y - 2.0 * gs)
-		g.bones["shoulder_l"] = g_ch + Vector2(-1.0 * gs, -1.5 * gs); g.bones["shoulder_r"] = g_ch + Vector2(1.0 * gs, 1.5 * gs)
+		_solve_leg_exact(g, "l", g_pel + Vector2(-1.0 * gs, -1.0 * gs), Vector2(g_pel.x - 32.0 * gs, anchor.y - 2.0 * gs), g_lu, g_ll, 1.0)
+		_solve_leg_exact(g, "r", g_pel + Vector2(1.0 * gs, 1.0 * gs), Vector2(g_pel.x - 28.0 * gs, anchor.y - 1.5 * gs), g_lu, g_ll, 1.0)
 
-		# Receiver bouncing & grinding on top
-		var bounce := (1.0 - thrust) * 10.5 * rs
-		var r_pel := g_pel + Vector2(sin(phase) * 3.5 * rs, -9.5 * rs - bounce)
-		var r_sp := r_pel + Vector2(-2.5 * rs, -12.0 * rs)
-		var r_ch := r_sp + Vector2(-1.0 * rs, -12.0 * rs - r.breath * 1.2)
-		var r_nk := r_ch + Vector2(1.5 * rs, -4.5 * rs)
-		var r_hd := r_nk + Vector2(2.0 * rs, -5.8 * rs)
+		var bounce := (1.0 - thrust) * 7.5 * rs
+		var r_pel := g_pel + Vector2(0.0 + sin(phase) * 2.0 * rs, -6.5 * rs - bounce)
+		var r_sp := r_pel + Vector2(-1.5 * rs, -12.0 * rs)
+		var r_ch := r_sp + Vector2(-0.5 * rs, -12.2 * rs - r.breath * 0.9)
+		var r_nk := r_ch + Vector2(1.0 * rs, -4.5 * rs)
+		var r_hd := r_nk + Vector2(1.5 * rs, -6.4 * rs)
 		r.bones["pelvis"] = r_pel; r.bones["spine"] = r_sp; r.bones["chest"] = r_ch; r.bones["neck"] = r_nk; r.bones["head"] = r_hd
-		r.bones["hip_l"] = r_pel + Vector2(-1.5 * rs, 0.0); r.bones["hip_r"] = r_pel + Vector2(1.5 * rs, 1.0 * rs)
-		r.bones["knee_l"] = Vector2(r_pel.x + 8.0 * rs, anchor.y - 3.5 * rs); r.bones["foot_l"] = Vector2(r_pel.x - 10.0 * rs, anchor.y - 2.0 * rs)
-		r.bones["knee_r"] = Vector2(r_pel.x + 11.0 * rs, anchor.y - 3.5 * rs); r.bones["foot_r"] = Vector2(r_pel.x - 7.0 * rs, anchor.y - 2.0 * rs)
-		r.bones["shoulder_l"] = r_ch + Vector2(-1.0 * rs, 0.0); r.bones["shoulder_r"] = r_ch + Vector2(1.5 * rs, 1.5 * rs)
-		# Giver hands grip receiver's hips; Receiver hands brace on giver's chest!
-		var g_la := CharacterRig.solve_2bone_ik(g.bones["shoulder_l"], r_pel + Vector2(2.0 * rs, -2.0 * rs), 14.5 * gs, 14.0 * gs, 1.0)
-		var g_ra := CharacterRig.solve_2bone_ik(g.bones["shoulder_r"], r_pel + Vector2(3.0 * rs, 1.0 * rs), 14.5 * gs, 14.0 * gs, 1.0)
-		g.bones["elbow_l"] = g_la["joint"]; g.bones["hand_l"] = g_la["end"]
-		g.bones["elbow_r"] = g_ra["joint"]; g.bones["hand_r"] = g_ra["end"]
-		var r_la := CharacterRig.solve_2bone_ik(r.bones["shoulder_l"], g_ch + Vector2(-2.0 * gs, -1.0 * gs), 14.0 * rs, 13.5 * rs, -1.0)
-		var r_ra := CharacterRig.solve_2bone_ik(r.bones["shoulder_r"], g_sp + Vector2(2.0 * gs, -2.0 * gs), 14.0 * rs, 13.5 * rs, -1.0)
-		r.bones["elbow_l"] = r_la["joint"]; r.bones["hand_l"] = r_la["end"]
-		r.bones["elbow_r"] = r_ra["joint"]; r.bones["hand_r"] = r_ra["end"]
-
-		contact_pt = g_pel + Vector2(0.0, -5.0 * gs)
+		_solve_leg_exact(r, "l", r_pel + Vector2(-1.0 * rs, 0.0), Vector2(r_pel.x - 14.0 * rs, anchor.y - 2.0 * rs), r_lu, r_ll, 1.0)
+		_solve_leg_exact(r, "r", r_pel + Vector2(1.0 * rs, 1.0 * rs), Vector2(r_pel.x - 10.0 * rs, anchor.y - 1.5 * rs), r_lu, r_ll, 1.0)
+		_solve_arm_exact(g, "l", g_ch + Vector2(-1.0 * gs, -1.0 * gs), r_pel + Vector2(2.0 * rs, -2.0 * rs), g_au, g_al, 1.0)
+		_solve_arm_exact(g, "r", g_ch + Vector2(1.0 * gs, 1.0 * gs), r_pel + Vector2(3.0 * rs, 1.0 * rs), g_au, g_al, 1.0)
+		_solve_arm_exact(r, "l", r_ch + Vector2(-1.0 * rs, 0.0), g_ch + Vector2(-2.0 * gs, -1.0 * gs), r_au, r_al, -1.0)
+		_solve_arm_exact(r, "r", r_ch + Vector2(1.0 * rs, 1.0 * rs), g_sp + Vector2(2.0 * gs, -1.5 * gs), r_au, r_al, -1.0)
 
 	else:
-		# Standing (face-to-face lifted embrace or bent-forward standing thrust)
+		# Clear, readable Standing (from behind, receiver leaning forward with hands on knees!)
 		g.facing = 1.0
 		r.facing = 1.0
-		var g_pel := anchor + Vector2(-10.0 * gs + thrust * 10.5 * gs, -38.0 * gs + arc_y * 0.4)
-		var g_sp := g_pel + Vector2(2.5 * gs, -12.5 * gs)
-		var g_ch := g_sp + Vector2(3.0 * gs, -12.5 * gs)
-		var g_nk := g_ch + Vector2(2.0 * gs, -4.5 * gs)
-		var g_hd := g_nk + Vector2(2.0 * gs, -6.2 * gs)
-		g.bones["pelvis"] = g_pel; g.bones["spine"] = g_sp; g.bones["chest"] = g_ch; g.bones["neck"] = g_nk; g.bones["head"] = g_hd
-		g.bones["hip_l"] = g_pel + Vector2(-1.5 * gs, 1.0 * gs); g.bones["hip_r"] = g_pel + Vector2(1.5 * gs, 1.0 * gs)
-		var g_ll := CharacterRig.solve_2bone_ik(g.bones["hip_l"], Vector2(anchor.x - 14.0 * gs, anchor.y), 19.5 * gs, 19.5 * gs, -1.0)
-		var g_rl := CharacterRig.solve_2bone_ik(g.bones["hip_r"], Vector2(anchor.x - 6.0 * gs, anchor.y), 19.5 * gs, 19.5 * gs, -1.0)
-		g.bones["knee_l"] = g_ll["joint"]; g.bones["foot_l"] = g_ll["end"]
-		g.bones["knee_r"] = g_rl["joint"]; g.bones["foot_r"] = g_rl["end"]
-		g.bones["shoulder_l"] = g_ch + Vector2(-1.5 * gs, 1.0 * gs); g.bones["shoulder_r"] = g_ch + Vector2(1.5 * gs, 1.5 * gs)
-
-		var r_pel := anchor + Vector2(11.0 * rs + recoil, -37.0 * rs)
-		var r_sp := r_pel + Vector2(11.0 * rs, -6.5 * rs)
-		var r_ch := r_sp + Vector2(11.5 * rs, -5.0 * rs - r.breath * 1.1)
-		var r_nk := r_ch + Vector2(4.5 * rs, -3.5 * rs)
-		var r_hd := r_nk + Vector2(4.5 * rs, -4.5 * rs)
+		r.custom_front_dir = Vector2(0.55, 0.84).normalized()
+		var r_pel := anchor + Vector2(11.0 * rs + recoil, -36.5 * rs)
+		var r_sp := r_pel + Vector2(10.5 * rs, -6.0 * rs)
+		var r_ch := r_sp + Vector2(10.8 * rs, -5.2 * rs - r.breath * 0.8)
+		var r_nk := r_ch + Vector2(4.0 * rs, -2.8 * rs)
+		var r_hd := r_nk + Vector2(4.8 * rs, -4.6 * rs)
 		r.bones["pelvis"] = r_pel; r.bones["spine"] = r_sp; r.bones["chest"] = r_ch; r.bones["neck"] = r_nk; r.bones["head"] = r_hd
-		r.bones["hip_l"] = r_pel + Vector2(-1.5 * rs, 1.0 * rs); r.bones["hip_r"] = r_pel + Vector2(1.5 * rs, 1.0 * rs)
-		var r_ll := CharacterRig.solve_2bone_ik(r.bones["hip_l"], Vector2(anchor.x + 8.0 * rs, anchor.y), 19.5 * rs, 19.5 * rs, -1.0)
-		var r_rl := CharacterRig.solve_2bone_ik(r.bones["hip_r"], Vector2(anchor.x + 15.0 * rs, anchor.y), 19.5 * rs, 19.5 * rs, -1.0)
-		r.bones["knee_l"] = r_ll["joint"]; r.bones["foot_l"] = r_ll["end"]
-		r.bones["knee_r"] = r_rl["joint"]; r.bones["foot_r"] = r_rl["end"]
-		r.bones["shoulder_l"] = r_ch + Vector2(-1.0 * rs, 1.0 * rs); r.bones["shoulder_r"] = r_ch + Vector2(1.0 * rs, 1.5 * rs)
-		var g_la := CharacterRig.solve_2bone_ik(g.bones["shoulder_l"], r_pel + Vector2(1.0 * rs, -3.0 * rs), 14.5 * gs, 14.0 * gs, 1.0)
-		var g_ra := CharacterRig.solve_2bone_ik(g.bones["shoulder_r"], r_pel + Vector2(3.0 * rs, 1.0 * rs), 14.5 * gs, 14.0 * gs, 1.0)
-		g.bones["elbow_l"] = g_la["joint"]; g.bones["hand_l"] = g_la["end"]
-		g.bones["elbow_r"] = g_ra["joint"]; g.bones["hand_r"] = g_ra["end"]
-		var r_la := CharacterRig.solve_2bone_ik(r.bones["shoulder_l"], r_ch + Vector2(10.0 * rs, 14.0 * rs), 14.0 * rs, 13.5 * rs, -1.0)
-		var r_ra := CharacterRig.solve_2bone_ik(r.bones["shoulder_r"], r_ch + Vector2(8.0 * rs, 16.0 * rs), 14.0 * rs, 13.5 * rs, -1.0)
-		r.bones["elbow_l"] = r_la["joint"]; r.bones["hand_l"] = r_la["end"]
-		r.bones["elbow_r"] = r_ra["joint"]; r.bones["hand_r"] = r_ra["end"]
+		_solve_leg_exact(r, "l", r_pel + Vector2(-1.0 * rs, 0.5 * rs), Vector2(r_pel.x - 2.0 * rs, anchor.y), r_lu, r_ll, -1.0)
+		_solve_leg_exact(r, "r", r_pel + Vector2(1.0 * rs, 0.5 * rs), Vector2(r_pel.x + 3.0 * rs, anchor.y), r_lu, r_ll, -1.0)
+		_solve_arm_exact(r, "l", r_ch + Vector2(-1.0 * rs, 0.5 * rs), r.bones["knee_l"] + Vector2(4.0 * rs, -2.0 * rs), r_au, r_al, -1.0)
+		_solve_arm_exact(r, "r", r_ch + Vector2(1.0 * rs, 1.0 * rs), r.bones["knee_r"] + Vector2(5.0 * rs, -2.0 * rs), r_au, r_al, -1.0)
 
-		contact_pt = r_pel + Vector2(-5.5 * rs, 2.0 * rs)
+		var g_pel := r_pel + Vector2((-11.5 + thrust * 5.5) * gs, -0.5 * gs + arc_y * 0.25)
+		var g_sp := g_pel + Vector2(2.2 * gs, -12.0 * gs)
+		var g_ch := g_sp + Vector2(2.6 * gs, -12.2 * gs)
+		var g_nk := g_ch + Vector2(1.5 * gs, -4.4 * gs)
+		var g_hd := g_nk + Vector2(1.8 * gs, -6.4 * gs)
+		g.bones["pelvis"] = g_pel; g.bones["spine"] = g_sp; g.bones["chest"] = g_ch; g.bones["neck"] = g_nk; g.bones["head"] = g_hd
+		_solve_leg_exact(g, "l", g_pel + Vector2(-1.0 * gs, 0.5 * gs), Vector2(g_pel.x - 4.0 * gs, anchor.y), g_lu, g_ll, -1.0)
+		_solve_leg_exact(g, "r", g_pel + Vector2(1.0 * gs, 0.5 * gs), Vector2(g_pel.x + 2.0 * gs, anchor.y), g_lu, g_ll, -1.0)
+		_solve_arm_exact(g, "l", g_ch + Vector2(-1.0 * gs, 0.5 * gs), r_pel + Vector2(2.0 * rs, -3.0 * rs), g_au, g_al, 1.0)
+		_solve_arm_exact(g, "r", g_ch + Vector2(1.0 * gs, 1.0 * gs), r_pel + Vector2(3.5 * rs, 0.5 * rs), g_au, g_al, 1.0)
 
-	# Compute secondary anchors & aim giver's cock directly into contact_pt
+	# Compute pelvis-anchored secondary bones (bust, butt, balls, cock_base, vagina_target!)
 	CharacterRig._compute_secondary_anchors(g, giver_prof, g_jiggle)
 	CharacterRig._compute_secondary_anchors(r, recv_prof, r_jiggle)
+
+	if pos_id == "cowgirl":
+		g.bones["cock_base"] = (g.bones["pelvis"] as Vector2) + Vector2(0.0, -3.2 * gs)
+		r.bones["vagina_target"] = (r.bones["pelvis"] as Vector2) + Vector2(0.0, 3.8 * rs)
+	# Lock giver's engaged cock strictly from giver.cock_base -> receiver.vagina_target (with occlusion at entry!)
+	var entry_pt: Vector2 = r.bones["vagina_target"]
+	g.penetration_entry = entry_pt
 	if giver_prof.has_penis():
-		var delta_c: Vector2 = contact_pt - (g.bones["cock_base"] as Vector2)
-		var dir_to_c: Vector2 = delta_c.normalized() if delta_c.length_squared() > 0.01 else Vector2(g.facing, 0.0)
-		var c_len := (8.0 + giver_prof.cock_length_in * 1.25) * gs
-		g.bones["cock_tip"] = g.bones["cock_base"] + dir_to_c * c_len
+		var delta_c: Vector2 = entry_pt - (g.bones["cock_base"] as Vector2)
+		var dir_c: Vector2 = delta_c.normalized() if delta_c.length_squared() > 0.01 else Vector2(g.facing, 0.0)
+		var c_len := (6.5 + giver_prof.cock_length_in * 0.95) * gs
+		g.bones["cock_tip"] = (g.bones["cock_base"] as Vector2) + dir_c * c_len
 
 	return {
 		"giver_rig": g,
 		"receiver_rig": r,
-		"contact_pt": contact_pt,
+		"contact_pt": entry_pt,
 		"cock_tip": g.bones["cock_tip"],
 	}

@@ -5,7 +5,7 @@ var failed: int = 0
 var failures: Array[String] = []
 
 func _ready() -> void:
-	print("=== BLIGHTFALL v0.4.0 TEST SUITE ===")
+	print("=== BLIGHTFALL v0.4.1 TEST SUITE ===")
 	_run_all()
 	print("=== RESULTS: %d passed, %d failed ===" % [passed, failed])
 	for f in failures:
@@ -42,6 +42,7 @@ func _run_all() -> void:
 	_test_v03_inworld_no_fullscreen_modals()
 	_test_v03_cnc_pact_struggle_safeword_autostop_aftercare_revoke()
 	_test_v04_rig_ik_poses_and_slim_hud()
+	_test_v041_anatomical_connectivity_and_genital_anchors()
 
 func _test_no_hunger_or_thirst() -> void:
 	var banned := ["hunger", "thirst", "starv", "dehydrat"]
@@ -744,3 +745,47 @@ func _test_v04_rig_ik_poses_and_slim_hud() -> void:
 	_check((ov._bottom_bar.anchor_bottom - ov._bottom_bar.anchor_top) <= 0.10, "Slim scene bottom HUD takes <= 10% of screen height")
 	_check(not ov._pos_popup.visible, "Position picker starts collapsed to keep world unobstructed")
 	ov.queue_free()
+
+
+func _test_v041_anatomical_connectivity_and_genital_anchors() -> void:
+	var giver := BodyProfile.make_default_player()
+	giver.sex_anatomy = "futa"; giver.ensure_anatomy_consistency()
+	var recv := BodyProfile.generate_npc(77, false, "seducer", "v041_futa_recv")
+	recv.sex_anatomy = "futa"; recv.ensure_anatomy_consistency()
+
+	# Check Creator upright stances in all 3 rotations: head connected to neck & zero detached limbs!
+	for v in ["front", "three_quarter", "side"]:
+		var cr := CharacterRig.build_standing_pose(giver, Vector2(200, 580), 1.0, "idle", 0.0, 1.0, null, v, false)
+		var d_hn: float = (cr.bones["head"] as Vector2).distance_to(cr.bones["neck"] as Vector2)
+		var d_nc: float = (cr.bones["neck"] as Vector2).distance_to(cr.bones["chest"] as Vector2)
+		_check(d_hn <= 8.5 * cr.scale and d_nc <= 6.5 * cr.scale, "Creator (" + v + "): head strictly connected to neck & chest")
+		for side in ["l", "r"]:
+			var lu: float = (cr.bones["hip_" + side] as Vector2).distance_to(cr.bones["knee_" + side] as Vector2)
+			var ll: float = (cr.bones["knee_" + side] as Vector2).distance_to(cr.bones["foot_" + side] as Vector2)
+			var au: float = (cr.bones["shoulder_" + side] as Vector2).distance_to(cr.bones["elbow_" + side] as Vector2)
+			var al: float = (cr.bones["elbow_" + side] as Vector2).distance_to(cr.bones["hand_" + side] as Vector2)
+			_check(absf(lu - float(cr.bone_lengths["leg_u"])) < 0.25 and absf(ll - float(cr.bone_lengths["leg_l"])) < 0.25, "Creator (" + v + ") leg_" + side + " strictly connected")
+			_check(absf(au - float(cr.bone_lengths["arm_u"])) < 0.25 and absf(al - float(cr.bone_lengths["arm_l"])) < 0.25, "Creator (" + v + ") arm_" + side + " strictly connected")
+
+	# Check ALL 5 scene positions across the full thrust cycle
+	for pid in ScenePoseAnimator.POSITIONS:
+		for ph in [0.0, PI * 0.5, PI, PI * 1.5]:
+			var res := ScenePoseAnimator.build_scene_rigs(Vector2(500, 580), giver, recv, pid, ph, 0.85, 0.70, false)
+			var g_rig: CharacterRig = res["giver_rig"]
+			var r_rig: CharacterRig = res["receiver_rig"]
+			# 1. Only giver's cock is engaged (even in Futa x Futa!)
+			_check(g_rig.is_giver_engaged and not r_rig.is_giver_engaged, pid + ": only giver's cock is engaged")
+			# 2. Giver cock_base anchored close to receiver vagina_target throughout thrust cycle
+			var g_dist: float = (g_rig.bones["cock_base"] as Vector2).distance_to(r_rig.bones["vagina_target"] as Vector2)
+			_check(g_dist <= 18.0, pid + " phase %.1f: giver cock_base within 18px of receiver vagina_target (got %.1f)" % [ph, g_dist])
+			# 3. Zero detached limbs & head connected to neck for BOTH characters
+			for rig in [g_rig, r_rig]:
+				var d_hn: float = (rig.bones["head"] as Vector2).distance_to(rig.bones["neck"] as Vector2)
+				_check(d_hn <= 8.5 * rig.scale, pid + ": head connected to neck")
+				for side in ["l", "r"]:
+					var lu: float = (rig.bones["hip_" + side] as Vector2).distance_to(rig.bones["knee_" + side] as Vector2)
+					var ll: float = (rig.bones["knee_" + side] as Vector2).distance_to(rig.bones["foot_" + side] as Vector2)
+					var au: float = (rig.bones["shoulder_" + side] as Vector2).distance_to(rig.bones["elbow_" + side] as Vector2)
+					var al: float = (rig.bones["elbow_" + side] as Vector2).distance_to(rig.bones["hand_" + side] as Vector2)
+					_check(absf(lu - float(rig.bone_lengths["leg_u"])) < 0.25 and absf(ll - float(rig.bone_lengths["leg_l"])) < 0.25, pid + ": leg_" + side + " zero detachment")
+					_check(absf(au - float(rig.bone_lengths["arm_u"])) < 0.25 and absf(al - float(rig.bone_lengths["arm_l"])) < 0.25, pid + ": arm_" + side + " zero detachment")

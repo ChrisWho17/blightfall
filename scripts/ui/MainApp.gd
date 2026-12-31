@@ -283,7 +283,7 @@ func _build_title_screen() -> void:
 	panel.add_child(v)
 
 	v.add_child(UIKit.make_label("BLIGHTFALL", 36, UIKit.ACCENT))
-	v.add_child(UIKit.make_label("v0.4.0 · Seamless Open-Map Survival Platformer Shooter", 15, UIKit.TEXT_MUTED))
+	v.add_child(UIKit.make_label("v0.4.1 · Seamless Open-Map Survival Platformer Shooter", 15, UIKit.TEXT_MUTED))
 
 	_continue_btn = UIKit.make_button("Continue Saved Run", UIKit.SAFE, Vector2(0, 48), 17)
 	_continue_btn.pressed.connect(func():
