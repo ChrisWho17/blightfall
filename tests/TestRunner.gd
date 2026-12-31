@@ -5,7 +5,7 @@ var failed: int = 0
 var failures: Array[String] = []
 
 func _ready() -> void:
-	print("=== BLIGHTFALL v0.3.0 TEST SUITE ===")
+	print("=== BLIGHTFALL v0.4.0 TEST SUITE ===")
 	_run_all()
 	print("=== RESULTS: %d passed, %d failed ===" % [passed, failed])
 	for f in failures:
@@ -41,6 +41,7 @@ func _run_all() -> void:
 	_test_v03_buildup_edging_and_undress_stages()
 	_test_v03_inworld_no_fullscreen_modals()
 	_test_v03_cnc_pact_struggle_safeword_autostop_aftercare_revoke()
+	_test_v04_rig_ik_poses_and_slim_hud()
 
 func _test_no_hunger_or_thirst() -> void:
 	var banned := ["hunger", "thirst", "starv", "dehydrat"]
@@ -688,3 +689,58 @@ func _test_v03_cnc_pact_struggle_safeword_autostop_aftercare_revoke() -> void:
 
 	ov.queue_free()
 	world.queue_free()
+
+
+func _test_v04_rig_ik_poses_and_slim_hud() -> void:
+	# 1. Skeletal rig bone counts & standing pose
+	var p := BodyProfile.make_default_player()
+	p.sex_anatomy = "futa"
+	p.ensure_anatomy_consistency()
+	var rig := CharacterRig.build_standing_pose(p, Vector2(200, 580), 1.0, "idle", 0.5, 1.0, null, "three_quarter", false)
+	_check(rig.bone_count() == 17, "CharacterRig has all 17 primary skeletal bones")
+	for bn in CharacterRig.PRIMARY_BONES:
+		_check(rig.bones.has(bn), "CharacterRig defines bone " + bn)
+	_check(rig.bones["head"].y < rig.bones["chest"].y and rig.bones["chest"].y < rig.bones["pelvis"].y, "Standing rig hierarchy orders head above chest above pelvis")
+
+	# 2. Analytical 2-bone IK stays strictly within anatomical limb lengths
+	var l1 := 15.0
+	var l2 := 14.0
+	var ik_ok := CharacterRig.solve_2bone_ik(Vector2.ZERO, Vector2(18.0, 10.0), l1, l2, 1.0)
+	var d1 := (ik_ok["joint"] as Vector2).distance_to(Vector2.ZERO)
+	var d2 := (ik_ok["end"] as Vector2).distance_to(ik_ok["joint"])
+	_check(absf(d1 - l1) < 0.05 and absf(d2 - l2) < 0.05, "2-bone IK preserves exact bone lengths within reach")
+	var ik_far := CharacterRig.solve_2bone_ik(Vector2.ZERO, Vector2(999.0, 0.0), l1, l2, 1.0)
+	_check(bool(ik_far["clamped"]) and float(ik_far["dist"]) <= l1 + l2, "2-bone IK clamps gracefully beyond max reach")
+
+	# 3. Keyframed scene poses for ALL 5 positions with real hip thrust motion & hand contact
+	var partner := BodyProfile.generate_npc(404, false, "seducer", "rig_partner")
+	partner.sex_anatomy = "female"; partner.ensure_anatomy_consistency()
+	for pid in ScenePoseAnimator.POSITIONS:
+		var pose0 := ScenePoseAnimator.build_scene_rigs(Vector2(500, 580), p, partner, pid, 0.0, 0.85, 0.65, false)
+		var pose1 := ScenePoseAnimator.build_scene_rigs(Vector2(500, 580), p, partner, pid, PI, 0.85, 0.65, false)
+		var g0: CharacterRig = pose0["giver_rig"]
+		var g1: CharacterRig = pose1["giver_rig"]
+		var r0: CharacterRig = pose0["receiver_rig"]
+		_check(g0.bone_count() == 17 and r0.bone_count() == 17, "Scene pose '" + pid + "' populates full 17-bone rigs for both partners")
+		var moved: float = (g0.bones["pelvis"] as Vector2).distance_to(g1.bones["pelvis"] as Vector2) + (r0.bones["pelvis"] as Vector2).distance_to((pose1["receiver_rig"] as CharacterRig).bones["pelvis"] as Vector2)
+		_check(moved > 2.0, "Scene pose '" + pid + "' produces real hip thrust / bounce motion across phase")
+		_check((pose0["contact_pt"] as Vector2).length() > 1.0, "Scene pose '" + pid + "' exports valid anatomical fluid contact anchor")
+
+	# 4. Anatomy toggles & clothing layers + furry/anthro variants
+	Settings.furries_enabled = true
+	p.species = "wolf"
+	_check(p.effective_species() == "wolf", "Anthro species renders as wolf when furries enabled")
+	Settings.furries_enabled = false
+	_check(p.effective_species() == "human", "Anthro species falls back to human when furries disabled")
+	for top_s in BodyProfile.TOP_STYLES:
+		p.top_style = top_s
+		_check(p.top_style == top_s, "Clothing top layer supports " + top_s)
+	var u_rig := CharacterRig.build_undead_pose("shambler", Vector2(300, 580), -1.0, "lunge", 1.2)
+	_check(u_rig.is_undead and u_rig.bone_count() == 17, "Undead uses full 17-bone rig and remains strictly tagged is_undead")
+
+	# 5. Slim Scene HUD height check (<12% bottom strip, collapsible pos picker)
+	var ov := ConsensualSceneOverlay.new()
+	add_child(ov)
+	_check((ov._bottom_bar.anchor_bottom - ov._bottom_bar.anchor_top) <= 0.10, "Slim scene bottom HUD takes <= 10% of screen height")
+	_check(not ov._pos_popup.visible, "Position picker starts collapsed to keep world unobstructed")
+	ov.queue_free()

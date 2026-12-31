@@ -81,6 +81,12 @@ func _build_ui() -> void:
 	var rand_btn := UIKit.make_button("Randomize", Color(0.38, 0.28, 0.22), Vector2(130, 40), 14)
 	rand_btn.pressed.connect(_randomize_body)
 	preview_btns.add_child(rand_btn)
+	var rot_btn := UIKit.make_button("Rotate: 3/4", Color(0.24, 0.34, 0.40), Vector2(105, 40), 13)
+	rot_btn.pressed.connect(func() -> void:
+		var v := _portrait.cycle_view_angle()
+		rot_btn.text = "Rotate: " + ("3/4" if v == "three_quarter" else v.capitalize())
+	)
+	preview_btns.add_child(rot_btn)
 
 	var ward_row := HBoxContainer.new()
 	ward_row.add_theme_constant_override("separation", 6)

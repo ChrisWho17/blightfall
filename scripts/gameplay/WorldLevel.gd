@@ -80,13 +80,14 @@ func _physics_process(delta: float) -> void:
 		return
 	if not inworld_scene.is_empty():
 		# Smooth camera zoom directly onto the in-world scene while keeping background live
-		var target_z: float = 1.72 + float(inworld_scene.get("intensity_pulse", 0.0)) * 0.12
-		camera_zoom = lerpf(camera_zoom, target_z, minf(1.0, delta * 5.0))
+		var target_z: float = 4.35 + float(inworld_scene.get("intensity_pulse", 0.0)) * 0.22
+		camera_zoom = lerpf(camera_zoom, target_z, minf(1.0, delta * 6.5))
 		var anchor: Vector2 = inworld_scene.get("anchor", player.pos)
 		var vp := get_viewport_rect().size
 		if vp.x <= 0.0:
 			vp = Vector2(1280, 720)
-		var target_cam := anchor - Vector2(vp.x * 0.5 / camera_zoom, vp.y * 0.60 / camera_zoom)
+		var focus := anchor + Vector2(6.0, -24.0)
+		var target_cam := focus - Vector2(vp.x * 0.5 / camera_zoom, vp.y * 0.54 / camera_zoom)
 		camera_pos = camera_pos.lerp(target_cam, minf(1.0, delta * 6.0))
 		# Check undead/raider threat proximity for CNC auto-stop!
 		if bool(inworld_scene.get("is_cnc", false)):
@@ -416,35 +417,84 @@ func _draw() -> void:
 	var view_min_x := cam.x - 160.0
 	var view_max_x := cam.x + vp.x + 160.0
 
-	# Current zone sky colors (smoothly changes across the seamless world)
+	# Current zone sky colors (smoothly changes across day / dusk / night)
 	var zone := LevelData.get_zone_at(player.pos.x)
 	var night_factor := _night_blend()
 	var sky_top: Color = zone["sky_day_top"].lerp(zone["sky_night_top"], night_factor)
 	var sky_bot: Color = zone["sky_day_bot"].lerp(zone["sky_night_bot"], night_factor)
-	for band in 8:
-		var t := float(band) / 8.0
-		var col := sky_top.lerp(sky_bot, t)
-		draw_rect(Rect2(0, t * vp.y, vp.x, vp.y / 8.0 + 2.0), col)
+	for band in 16:
+		var t := float(band) / 16.0
+		var col := sky_top.lerp(sky_bot, pow(t, 0.92))
+		draw_rect(Rect2(0, t * vp.y, vp.x, vp.y / 16.0 + 2.0), col)
 
-	# Sun or Moon
-	var orb_x := vp.x * 0.78
-	var orb_y := vp.y * 0.18
+	# Radiant Sun / Moon with soft concentric atmospheric halo
+	var orb := Vector2(vp.x * 0.78, vp.y * 0.19)
 	if night_factor > 0.5:
-		draw_circle(Vector2(orb_x, orb_y), 30.0, Color(0.88, 0.90, 0.96, 0.85))
+		draw_circle(orb, 92.0, Color(0.55, 0.68, 0.95, 0.10))
+		draw_circle(orb, 54.0, Color(0.72, 0.80, 0.96, 0.18))
+		draw_circle(orb, 28.0, Color(0.92, 0.94, 0.99, 0.92))
+		# Twinkling night stars
+		for st_i in 28:
+			var sx := fposmod(float(st_i * 97 + 41), vp.x)
+			var sy := float((st_i * 53) % int(vp.y * 0.36))
+			draw_circle(Vector2(sx, sy), 1.4 if st_i % 3 == 0 else 0.9, Color(0.92, 0.95, 1.0, 0.55 * night_factor))
 	else:
-		draw_circle(Vector2(orb_x, orb_y), 36.0, Color(0.98, 0.72, 0.36, 0.82))
+		draw_circle(orb, 115.0, Color(1.0, 0.68, 0.34, 0.11))
+		draw_circle(orb, 66.0, Color(1.0, 0.76, 0.42, 0.22))
+		draw_circle(orb, 34.0, Color(1.0, 0.86, 0.58, 0.92))
 
-	# Parallax silhouettes adapted per zone
-	var far_col := Color(0.10, 0.11, 0.14, 0.85).lerp(Color(0.05, 0.06, 0.09, 0.92), night_factor)
-	var w_col: Color = zone["window_col"]
-	for i in 18:
-		var bx := fposmod(float(i) * 190.0 - cam.x * 0.25, vp.x + 260.0) - 130.0
-		var bh := 140.0 + float((i * 73) % 150)
-		draw_rect(Rect2(bx, vp.y - bh - 120.0, 110.0, bh + 120.0), far_col)
-		if i % 3 == 0:
-			draw_rect(Rect2(bx + 22.0, vp.y - bh - 90.0, 14.0, 18.0), w_col)
-			draw_rect(Rect2(bx + 54.0, vp.y - bh - 62.0, 14.0, 18.0), w_col)
+	# Drifting atmospheric cloud ribbons (0.06x parallax)
+	var cloud_col := Color(0.86, 0.74, 0.64, 0.14).lerp(Color(0.24, 0.28, 0.40, 0.16), night_factor)
+	for ci in 7:
+		var cx := fposmod(float(ci) * 260.0 - cam.x * 0.06, vp.x + 320.0) - 160.0
+		var cy := 75.0 + float((ci * 47) % 130)
+		draw_colored_polygon(CharacterRig._ellipse_poly(Vector2(cx, cy), 92.0 + float(ci % 3) * 28.0, 14.0, 0.0, 14), cloud_col)
 
+	# Far Parallax Layer (0.14x): Jagged ruined skyline silhouettes + radio towers
+	var far_sil := Color(0.14, 0.13, 0.17, 0.88).lerp(Color(0.05, 0.06, 0.10, 0.94), night_factor)
+	for fi in 16:
+		var fx := fposmod(float(fi) * 145.0 - cam.x * 0.14, vp.x + 220.0) - 110.0
+		var fh := 155.0 + float((fi * 67) % 170)
+		var fw := 78.0 + float((fi * 31) % 48)
+		var top_y := vp.y - fh - 110.0
+		# Ruined stepped/jagged roofline polygon
+		var roof := PackedVector2Array([
+			Vector2(fx, vp.y), Vector2(fx, top_y + 18.0),
+			Vector2(fx + fw * 0.28, top_y), Vector2(fx + fw * 0.62, top_y + 12.0),
+			Vector2(fx + fw * 0.82, top_y + 4.0), Vector2(fx + fw, top_y + 24.0),
+			Vector2(fx + fw, vp.y),
+		])
+		draw_colored_polygon(roof, far_sil)
+		if fi % 4 == 0:
+			draw_line(Vector2(fx + fw * 0.3, top_y), Vector2(fx + fw * 0.3, top_y - 42.0), far_sil, 2.0)
+			draw_circle(Vector2(fx + fw * 0.3, top_y - 42.0), 2.5, Color(0.95, 0.22, 0.20, 0.75))
+
+	# Atmospheric horizon fog/haze band between far and mid ruins
+	var haze_col := sky_bot.lerp(Color(0.45, 0.38, 0.36), 0.35)
+	haze_col.a = 0.24
+	draw_rect(Rect2(0, vp.y * 0.48, vp.x, vp.y * 0.28), haze_col)
+
+	# Mid Parallax Layer (0.34x): Ruined city facades with recessed lit/dark windows & ledges
+	var mid_col := Color(0.11, 0.11, 0.14, 0.94).lerp(Color(0.04, 0.05, 0.08, 0.96), night_factor)
+	var mid_rim := mid_col.lightened(0.12)
+	var w_lit: Color = zone["window_col"]
+	w_lit.a = 0.85 if night_factor > 0.45 else 0.38
+	var w_dark := mid_col.darkened(0.32)
+	for mi in 12:
+		var mx := fposmod(float(mi) * 215.0 - cam.x * 0.34, vp.x + 280.0) - 140.0
+		var mh := 170.0 + float((mi * 83) % 150)
+		var mw := 124.0 + float((mi * 29) % 44)
+		var my := vp.y - mh - 95.0
+		draw_rect(Rect2(mx, my, mw, mh + 110.0), mid_col)
+		draw_rect(Rect2(mx, my, mw, 5.0), mid_rim)
+		for row in 4:
+			for col_i in 3:
+				var wx := mx + 16.0 + float(col_i) * 34.0
+				var wy := my + 20.0 + float(row) * 34.0
+				var is_lit := ((mi + row * 3 + col_i) % 5 == 0)
+				draw_rect(Rect2(wx, wy, 16.0, 22.0), w_lit if is_lit else w_dark)
+
+	CharacterRig.outline_zoom_inv = 1.0 / maxf(1.0, camera_zoom)
 	draw_set_transform(-cam * camera_zoom, 0.0, Vector2(camera_zoom, camera_zoom))
 
 	# Zone boundary landmark arches (visual transition cues, zero loading screens!)
@@ -463,11 +513,45 @@ func _draw() -> void:
 		if r.position.x + r.size.x < view_min_x or r.position.x > view_max_x:
 			continue
 		if r.size.y > 150.0 and r.size.x > 500.0:
-			draw_rect(Rect2(view_min_x, r.position.y, view_max_x - view_min_x, r.size.y), Color(0.16, 0.16, 0.18))
-			draw_rect(Rect2(view_min_x, r.position.y, view_max_x - view_min_x, 12.0), Color(0.28, 0.26, 0.24))
-			var start_dash := int(floor(maxf(0.0, view_min_x) / 110.0)) * 110
-			for rx in range(start_dash, int(minf(float(level_data["width"]), view_max_x)), 110):
-				draw_rect(Rect2(float(rx), r.position.y + 28.0, 52.0, 6.0), Color(0.68, 0.56, 0.24, 0.55))
+			# Layered textured asphalt road + concrete curb + weathered cracks + streetlights + rusted cars
+			draw_rect(Rect2(view_min_x, r.position.y, view_max_x - view_min_x, r.size.y), Color(0.13, 0.13, 0.15))
+			draw_rect(Rect2(view_min_x, r.position.y, view_max_x - view_min_x, 10.0), Color(0.28, 0.26, 0.25))
+			draw_line(Vector2(view_min_x, r.position.y), Vector2(view_max_x, r.position.y), Color(0.42, 0.39, 0.36), 2.0)
+			var start_dash := int(floor(maxf(0.0, view_min_x) / 120.0)) * 120
+			for rx in range(start_dash, int(minf(float(level_data["width"]), view_max_x)), 120):
+				var fx := float(rx)
+				draw_rect(Rect2(fx, r.position.y + 28.0, 54.0, 5.0), Color(0.74, 0.58, 0.22, 0.58))
+				# Asphalt cracks & gravel texture speckles
+				draw_line(Vector2(fx + 18.0, r.position.y + 12.0), Vector2(fx + 38.0, r.position.y + 24.0), Color(0.07, 0.07, 0.09, 0.75), 1.4)
+				draw_rect(Rect2(fx + 74.0, r.position.y + 16.0, 4.0, 3.0), Color(0.24, 0.23, 0.22, 0.65))
+				draw_rect(Rect2(fx + 92.0, r.position.y + 42.0, 5.0, 3.0), Color(0.20, 0.19, 0.19, 0.60))
+				# Streetlamp with warm radial light pool every 480 px
+				if rx % 480 == 0:
+					draw_line(Vector2(fx + 20.0, r.position.y), Vector2(fx + 20.0, r.position.y - 165.0), Color(0.20, 0.21, 0.24), 4.0)
+					draw_line(Vector2(fx + 20.0, r.position.y - 165.0), Vector2(fx + 46.0, r.position.y - 160.0), Color(0.22, 0.23, 0.26), 3.0)
+					var glow_a := 0.22 if night_factor > 0.35 else 0.09
+					draw_circle(Vector2(fx + 46.0, r.position.y - 157.0), 6.0, Color(1.0, 0.86, 0.54, 0.92))
+					draw_circle(Vector2(fx + 46.0, r.position.y - 157.0), 32.0, Color(1.0, 0.78, 0.38, glow_a))
+					# Soft downward streetlamp light cone onto road
+					var cone := PackedVector2Array([
+						Vector2(fx + 38.0, r.position.y - 155.0),
+						Vector2(fx + 54.0, r.position.y - 155.0),
+						Vector2(fx + 108.0, r.position.y + 6.0),
+						Vector2(fx - 16.0, r.position.y + 6.0),
+					])
+					draw_colored_polygon(cone, Color(1.0, 0.80, 0.42, glow_a * 0.55))
+				# Abandoned rusted car silhouette every 720 px
+				if rx % 720 == 240:
+					var car_col := Color(0.18, 0.14, 0.13, 0.82)
+					var car_body := PackedVector2Array([
+						Vector2(fx, r.position.y - 10.0), Vector2(fx + 14.0, r.position.y - 26.0),
+						Vector2(fx + 32.0, r.position.y - 42.0), Vector2(fx + 76.0, r.position.y - 42.0),
+						Vector2(fx + 94.0, r.position.y - 24.0), Vector2(fx + 114.0, r.position.y - 18.0),
+						Vector2(fx + 114.0, r.position.y - 6.0), Vector2(fx, r.position.y - 6.0),
+					])
+					draw_colored_polygon(car_body, car_col)
+					draw_circle(Vector2(fx + 24.0, r.position.y - 6.0), 10.0, Color(0.08, 0.08, 0.09))
+					draw_circle(Vector2(fx + 88.0, r.position.y - 6.0), 10.0, Color(0.08, 0.08, 0.09))
 		else:
 			draw_rect(r, Color(0.24, 0.22, 0.21))
 			draw_rect(r, Color(0.42, 0.36, 0.32), false, 2.0)
@@ -556,7 +640,12 @@ func _draw() -> void:
 	for u in undead_list:
 		if u.state == "DEAD" or u.pos.x < view_min_x or u.pos.x > view_max_x:
 			continue
-		BodyDrawer.draw_undead(self, u.pos, u.facing, u.kind, u.anim_time, u.hp / u.max_hp, u.flash_timer, u.lunge_timer, u.stagger_timer)
+		var u_anim := "lunge" if u.lunge_timer > 0.0 else "walk"
+		BodyDrawer.draw_undead(self, u.pos, u.facing, u.kind, u_anim, u.anim_time, u.flash_timer)
+		if u.hp < u.max_hp:
+			var bw := 28.0
+			draw_rect(Rect2(u.pos.x - bw * 0.5, u.pos.y - 78.0, bw, 4.0), Color(0.10, 0.08, 0.08, 0.85))
+			draw_rect(Rect2(u.pos.x - bw * 0.5, u.pos.y - 78.0, bw * clampf(u.hp / u.max_hp, 0.0, 1.0), 4.0), Color(0.86, 0.24, 0.22))
 
 	if not inworld_scene.is_empty() and scene_npc != null:
 		# Render consensual / CNC animated scene RIGHT IN THE GAME WORLD at actual world position!
@@ -575,7 +664,8 @@ func _draw() -> void:
 			int(inworld_scene.get("undress_stage", 3)),
 			inworld_scene.get("p_jiggle", player.jiggle),
 			inworld_scene.get("n_jiggle", scene_npc.jiggle),
-			inworld_scene.get("fluid", null)
+			inworld_scene.get("fluid", null),
+			bool(inworld_scene.get("is_cnc", false))
 		)
 	else:
 		# Player (with squash & stretch, reload tilt, live jiggle, and in-world collapsed knockdown pose)
@@ -611,9 +701,16 @@ func _draw() -> void:
 	for pt in particles:
 		draw_circle(pt["pos"], float(pt["size"]), pt["color"])
 
+	CharacterRig.outline_zoom_inv = 1.0
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	# Subtle atmospheric 2D lighting vignette
+	var vig_a := 0.26 + night_factor * 0.14
+	draw_rect(Rect2(0, 0, vp.x, 38.0), Color(0.02, 0.02, 0.04, vig_a * 0.65))
+	draw_rect(Rect2(0, vp.y - 44.0, vp.x, 44.0), Color(0.02, 0.02, 0.04, vig_a * 0.80))
+	draw_rect(Rect2(0, 0, 42.0, vp.y), Color(0.02, 0.02, 0.04, vig_a * 0.55))
+	draw_rect(Rect2(vp.x - 42.0, 0, 42.0, vp.y), Color(0.02, 0.02, 0.04, vig_a * 0.55))
 	if player.knockdown_pending:
-		draw_rect(Rect2(Vector2.ZERO, vp), Color(0.14, 0.02, 0.03, 0.30))
+		draw_rect(Rect2(Vector2.ZERO, vp), Color(0.14, 0.02, 0.03, 0.28))
 
 func _nearest_threat_dir(origin: Vector2, radius: float) -> float:
 	for u in undead_list:

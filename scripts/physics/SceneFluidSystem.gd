@@ -199,27 +199,27 @@ func _add_decal(x: float, y: float, r: float) -> void:
 	dalpha[idx] = 0.88
 
 func draw(canvas: CanvasItem, contact_pt: Vector2) -> void:
-	# Persistent mess decals on floor/bodies
+	# Persistent mess decals on floor/bodies (delicate flat ellipses scaled for close-up world zoom)
 	for i in MAX_DECALS:
 		if dalpha[i] <= 0.01:
 			continue
-		var col := Color(0.96, 0.95, 0.92, dalpha[i] * 0.85)
-		canvas.draw_circle(Vector2(dx[i], dy[i]), dr[i], col)
-		canvas.draw_circle(Vector2(dx[i] + dr[i] * 0.45, dy[i] + 1.0), dr[i] * 0.65, col)
+		var col := Color(0.96, 0.95, 0.93, dalpha[i] * 0.78)
+		var r := dr[i] * 0.28
+		canvas.draw_colored_polygon(CharacterRig._ellipse_poly(Vector2(dx[i], dy[i]), r * 1.6, r * 0.45, 0.0, 10), col)
 
-	# Glossy wetness sheen at contact point
+	# Subtle glossy wetness sheen at contact point
 	if wetness > 0.15:
-		var sheen := Color(0.94, 0.95, 0.98, wetness * 0.35)
-		canvas.draw_circle(contact_pt, 8.0 + wetness * 6.0, sheen)
+		var sheen := Color(0.96, 0.97, 1.0, wetness * 0.28)
+		canvas.draw_circle(contact_pt, 2.2 + wetness * 1.8, sheen)
 
-	# Active climax / overflow / pre-cum particles (metaball-style paired blobs)
+	# Active climax / overflow / pre-cum particles (delicate droplets + velocity ropes)
 	for i in MAX_PARTICLES:
 		if plife[i] <= 0.0:
 			continue
 		var a := clampf(plife[i] / maxf(0.01, pmax[i]), 0.0, 1.0)
-		var col := Color(0.98, 0.97, 0.94, a * 0.92) if pkind[i] != 0 else Color(0.92, 0.95, 0.98, a * 0.62)
+		var col := Color(0.98, 0.97, 0.95, a * 0.90) if pkind[i] != 0 else Color(0.92, 0.95, 0.98, a * 0.58)
 		var pos := Vector2(px[i], py[i])
-		canvas.draw_circle(pos, pr[i], col)
-		# Stretched velocity tail for liquid rope feel
-		var tail := pos - Vector2(pvx[i], pvy[i]) * 0.022
-		canvas.draw_line(tail, pos, col, pr[i] * 1.15, true)
+		var r := pr[i] * 0.30
+		canvas.draw_circle(pos, r, col)
+		var tail := pos - Vector2(pvx[i], pvy[i]) * 0.018
+		canvas.draw_line(tail, pos, col, r * 1.1, true)
